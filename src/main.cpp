@@ -140,8 +140,11 @@ bool SynthesizeAndPlay(const std::wstring& text) {
     BOOL ok=CreateProcessW(python.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,root.c_str(),&si,&pi);
     CloseHandle(outWrite); CloseHandle(inRead); CloseHandle(nullHandle);
     if(!ok) { CloseHandle(outRead); CloseHandle(inWrite); return false; }
+    int utf8Size=WideCharToMultiByte(CP_UTF8,0,text.c_str(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
+    std::string utf8(static_cast<size_t>((std::max)(0,utf8Size)),'\0');
+    if(utf8Size>0) WideCharToMultiByte(CP_UTF8,0,text.c_str(),static_cast<int>(text.size()),utf8.data(),utf8Size,nullptr,nullptr);
     DWORD written=0;
-    WriteFile(inWrite,text.data(),static_cast<DWORD>(text.size()*sizeof(wchar_t)),&written,nullptr);
+    if(!utf8.empty()) WriteFile(inWrite,utf8.data(),static_cast<DWORD>(utf8.size()),&written,nullptr);
     const char nl='\n'; WriteFile(inWrite,&nl,1,&written,nullptr); CloseHandle(inWrite);
     std::vector<uint8_t> wav; uint8_t buffer[32768]; DWORD count=0;
     while(ReadFile(outRead,buffer,sizeof(buffer),&count,nullptr)&&count) wav.insert(wav.end(),buffer,buffer+count);
