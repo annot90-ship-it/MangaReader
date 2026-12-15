@@ -219,18 +219,56 @@ void ReadCurrent() {
         g_capturePending=true;
         // Получаем координаты только крупных видимых изображений манхвы.
         // Заголовки, меню и прочие HTML-элементы сайта в OCR не передаются.
-        const wchar_t* script =
-          L"(()=>{const vw=innerWidth,vh=innerHeight,items=[];const seen=new Set();"
-          L"const add=(el,r)=>{if(!r||r.width<90||r.height<65||r.right<=0||r.bottom<=0||r.left>=vw||r.top>=vh)return;"
-          L"const key=[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)].join(':');"
-          L"if(seen.has(key))return;seen.add(key);items.push({x:Math.max(0,Math.round(r.left)),y:Math.max(0,Math.round(r.top)),"
-          L"w:Math.min(vw,Math.round(r.right))-Math.max(0,Math.round(r.left)),h:Math.min(vh,Math.round(r.bottom))-Math.max(0,Math.round(r.top))});};"
-          L"for(const e of document.querySelectorAll('img,canvas,svg,video,[style*=background]')){"
-          L"const r=e.getBoundingClientRect(),cs=getComputedStyle(e);if(e.tagName==='IMG'&&(!e.complete||e.naturalWidth<80))continue;"
-          L"if(e.tagName==='CANVAS'&&(e.width<80||e.height<60))continue;"
-          L"if(e.tagName==='SVG'&&r.width<90)continue;"
-          L"if(cs.display==='none'||cs.visibility==='hidden'||Number(cs.opacity)===0)continue;add(e,r);}"
-          L"return {vw,vh,items};})()";
+        const wchar_t* script = LR"JS((async()=>{
+          const host=location.hostname;
+          if(host.endsWith('mangalib.me')){
+            try{
+              const apiEntry=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/api\\.cdnlibs\\.org\\/api\\/manga\\/.+\\/chapter\\?/.test(u));
+              if(apiEntry){
+                const response=await fetch(apiEntry,{credentials:'include',headers:{'Accept':'application/json','Referer':location.origin+'/' }});
+                if(response.ok){
+                  const payload=await response.json(),data=payload.data||payload;
+                  if(Array.isArray(data.pages)&&data.pages.length){
+                    let root=document.getElementById('mangareader-api-pages');
+                    if(!root){
+                      root=document.createElement('section');root.id='mangareader-api-pages';
+                      root.style.cssText='position:relative;z-index:2147483000;width:100%;max-width:1100px;margin:0 auto;background:#10131b;padding:8px 0;';
+                      document.body.prepend(root);
+                    }
+                    if(root.dataset.chapter!==location.href){
+                      root.replaceChildren();root.dataset.chapter=location.href;
+                      for(const p of data.pages){
+                        if(!p.url)continue;
+                        const img=document.createElement('img');
+                        img.alt='Страница '+(p.slug||'');img.loading='eager';img.decoding='async';
+                        img.style.cssText='display:block;width:100%;height:auto;max-width:100%;margin:0 auto 8px;';
+                        const path=String(p.url).replace(/^\\/+/, '');
+                        img.src='https://img3.cdnlibs.org/'+path;
+                        img.onerror=()=>{if(!img.dataset.retry){img.dataset.retry='1';img.src='https://img3.cdnrulib.link/'+path;}};
+                        root.appendChild(img);
+                      }
+                    }
+                  }
+                }
+              }
+            }catch(e){return {error:'MangaLib API: '+String(e)};}
+          }
+          const vw=innerWidth,vh=innerHeight,items=[],seen=new Set();
+          const add=r=>{if(!r||r.width<70||r.height<55||r.right<=0||r.bottom<=0||r.left>=vw||r.top>=vh)return;
+            const x=Math.max(0,Math.round(r.left)),y=Math.max(0,Math.round(r.top));
+            const w=Math.min(vw,Math.round(r.right))-x,h=Math.min(vh,Math.round(r.bottom))-y;
+            const k=[x,y,w,h].join(':');if(!seen.has(k)){seen.add(k);items.push({x,y,w,h});}};
+          const scan=d=>{
+            for(const e of d.querySelectorAll('img,picture,canvas,svg,video,[style*=background]')){
+              const r=e.getBoundingClientRect(),cs=getComputedStyle(e);
+              if(e.tagName==='IMG'&&(!e.complete||e.naturalWidth<60))continue;
+              if(cs.display==='none'||cs.visibility==='hidden'||Number(cs.opacity)===0)continue;add(r);
+            }
+            for(const fr of d.querySelectorAll('iframe'))try{if(fr.contentDocument)scan(fr.contentDocument);}catch(_){}
+          };
+          scan(document);
+          return {vw,vh,items};
+        })())JS"
         HRESULT hr=g_webview->ExecuteScript(script,
           Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
             [](HRESULT scriptResult,LPCWSTR json)->HRESULT {
