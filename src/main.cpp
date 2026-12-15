@@ -239,32 +239,25 @@ void ReadCurrent() {
         }
         if(!g_webview || !g_controller) return;
         g_capturePending=true;
-        // Получаем координаты только крупных видимых изображений манхвы.
-        // Заголовки, меню и прочие HTML-элементы сайта в OCR не передаются.
+        // MangaLib: подготавливаем страницы через API. OCR получает весь кадр WebView.
         const wchar_t* script = LR"JS((async()=>{
-          const host=location.hostname;
-          if(host.endsWith('mangalib.me')){
+          if(location.hostname.endsWith('mangalib.me')){
             try{
-              const apiEntry=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/api\.cdnlibs\.org\/api\/manga\/.+\/chapter\?/.test(u));
+              const apiEntry=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/api\\.cdnlibs\\.org\\/api\\/manga\\/.+\\/chapter\\?/.test(u));
               if(apiEntry){
                 const response=await fetch(apiEntry,{credentials:'include',headers:{'Accept':'application/json','Referer':location.origin+'/' }});
                 if(response.ok){
                   const payload=await response.json(),data=payload.data||payload;
                   if(Array.isArray(data.pages)&&data.pages.length){
                     let root=document.getElementById('mangareader-api-pages');
-                    if(!root){
-                      root=document.createElement('section');root.id='mangareader-api-pages';
-                      root.style.cssText='position:relative;z-index:2147483000;width:100%;max-width:1100px;margin:0 auto;background:#10131b;padding:8px 0;';
-                      document.body.prepend(root);
-                    }
+                    if(!root){root=document.createElement('section');root.id='mangareader-api-pages';root.style.cssText='position:relative;z-index:2147483000;width:100%;max-width:1100px;margin:0 auto;background:#10131b;padding:8px 0;';document.body.prepend(root);}
                     if(root.dataset.chapter!==location.href){
                       root.replaceChildren();root.dataset.chapter=location.href;
                       for(const p of data.pages){
                         if(!p.url)continue;
-                        const img=document.createElement('img');
-                        img.alt='Страница '+(p.slug||'');img.loading='eager';img.decoding='async';
+                        const img=document.createElement('img');img.alt='Страница '+(p.slug||'');img.loading='eager';img.decoding='async';
                         img.style.cssText='display:block;width:100%;height:auto;max-width:100%;margin:0 auto 8px;';
-                        const path=String(p.url).replace(/^\/+/, '');
+                        const path=String(p.url).replace(/^\\/+/, '');
                         img.src='https://img3.cdnlibs.org/'+path;
                         img.onerror=()=>{if(!img.dataset.retry){img.dataset.retry='1';img.src='https://img3.cdnrulib.link/'+path;}};
                         root.appendChild(img);
@@ -273,42 +266,53 @@ void ReadCurrent() {
                   }
                 }
               }
-            }catch(e){return {error:'MangaLib API: '+String(e)};}
+            }catch(e){}
           }
-          const vw=innerWidth,vh=innerHeight,items=[],seen=new Set();
-          const add=r=>{if(!r||r.width<70||r.height<55||r.right<=0||r.bottom<=0||r.left>=vw||r.top>=vh)return;
-            const x=Math.max(0,Math.round(r.left)),y=Math.max(0,Math.round(r.top));
-            const w=Math.min(vw,Math.round(r.right))-x,h=Math.min(vh,Math.round(r.bottom))-y;
-            const k=[x,y,w,h].join(':');if(!seen.has(k)){seen.add(k);items.push({x,y,w,h});}};
-          const scan=d=>{
-            for(const e of d.querySelectorAll('img,picture,canvas,svg,video,[style*=background]')){
-              const r=e.getBoundingClientRect(),cs=getComputedStyle(e);
-              if(e.tagName==='IMG'&&(!e.complete||e.naturalWidth<60))continue;
-              if(cs.display==='none'||cs.visibility==='hidden'||Number(cs.opacity)===0)continue;add(r);
-            }
-            for(const fr of d.querySelectorAll('iframe'))try{if(fr.contentDocument)scan(fr.contentDocument);}catch(_){}
-          };
-          scan(document);
-          return {vw,vh,items};
+          return true;
         })())JS";
         HRESULT hr=g_webview->ExecuteScript(script,
           Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-            [](HRESULT scriptResult,LPCWSTR json)->HRESULT {
-              if(FAILED(scriptResult)||!json) { g_capturePending=false; Status(L"Не удалось определить изображения комикса."); return S_OK; }
-              std::vector<Rect> regions;
-              int viewportW=0,viewportH=0;
-              try {
-                const std::wstring data(json);
-                std::wsmatch m;
-                if(std::regex_search(data,m,std::wregex(LR"REGEX("vw":(\d+),"vh":(\d+))REGEX"))) {
-                  viewportW=std::stoi(m[1]); viewportH=std::stoi(m[2]);
-                }
-                const std::wregex pattern(LR"REGEX(\{"x":(\d+),"y":(\d+),"w":(\d+),"h":(\d+)\})REGEX");
-                for(std::wsregex_iterator it(data.begin(),data.end(),pattern),last;it!=last;++it) {
-                  int x=std::stoi((*it)[1]), y=std::stoi((*it)[2]);
-                  int w=std::stoi((*it)[3]), h=std::stoi((*it)[4]);
-                  if(w>=90&&h>=65) regions.emplace_back(x,y,w,h);
-                }
+            [](HRESULT scriptResult,LPCWSTR)->HRESULT {
+              if(FAILED(scriptResult)) { g_capturePending=false; Status(L"Не удалось подготовить страницу для захвата."); return S_OK; }
+              if(!g_currentFrame) {
+                HRESULT createHr=CreateStreamOnHGlobal(nullptr,TRUE,&g_currentFrame);
+                if(FAILED(createHr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return S_OK; }
+              }
+              LARGE_INTEGER frameStart{}; ULARGE_INTEGER frameSize{}; frameSize.QuadPart=0;
+              if(FAILED(g_currentFrame->SetSize(frameSize))||FAILED(g_currentFrame->Seek(frameStart,STREAM_SEEK_SET,nullptr))) {
+                g_capturePending=false; Status(L"Не удалось очистить буфер снимка страницы."); return S_OK;
+              }
+              HRESULT captureHr=g_webview->CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,g_currentFrame.Get(),
+                Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+                  [](HRESULT result)->HRESULT {
+                    try {
+                      if(FAILED(result)) { g_capturePending=false; Status(L"Не удалось получить изображение страницы."); return S_OK; }
+                      LARGE_INTEGER zero{};
+                      if(FAILED(g_currentFrame->Seek(zero,STREAM_SEEK_SET,nullptr))) { g_capturePending=false; Status(L"Не удалось прочитать буфер снимка страницы."); return S_OK; }
+                      Bitmap page(g_currentFrame.Get());
+                      if(page.GetLastStatus()!=Ok) { g_capturePending=false; Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
+                      const std::wstring combined=RecognizeTwoPass(page);
+                      if(!combined.empty()) {
+                        std::wistringstream lines(combined); std::wstring phrase; bool spoken=false;
+                        while(std::getline(lines,phrase)) {
+                          if(!phrase.empty()) {
+                            const auto key=NormalizePhrase(phrase);
+                            const bool isNew=!key.empty()&&std::find(g_spokenHistory.begin(),g_spokenHistory.end(),key)==g_spokenHistory.end();
+                            Speak(phrase);
+                            if(isNew) spoken=true;
+                          }
+                        }
+                        Status(spoken?L"Озвучены новые реплики.":L"Новых реплик нет: повторы пропущены.");
+                      } else Status(L"Текст на видимой области страницы не обнаружен.");
+                      g_capturePending=false;
+                      return S_OK;
+                    } catch(...) { g_capturePending=false; Status(L"Ошибка распознавания текста на снимке."); return S_OK; }
+                  }).Get());
+              if(FAILED(captureHr)) { g_capturePending=false; Status(L"Ошибка захвата изображения комикса."); }
+              return S_OK;
+            }).Get());
+        if(FAILED(hr)) { g_capturePending=false; Status(L"Не удалось запустить захват страницы."); }
               } catch(...) {}
               if(regions.empty()) { g_capturePending=false; Status(L"На видимой области сайта не найдены изображения, canvas или SVG."); return S_OK; }
               if(!g_currentFrame) { HRESULT createHr=CreateStreamOnHGlobal(nullptr,TRUE,&g_currentFrame); if(FAILED(createHr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return S_OK; } }
