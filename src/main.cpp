@@ -318,6 +318,7 @@ void ReadCurrent() {
                 COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,g_currentFrame.Get(),
                 Callback<ICoreWebView2CapturePreviewCompletedHandler>(
                   [regions,viewportW,viewportH](HRESULT result)->HRESULT {
+                    try {
                     if(FAILED(result)) { g_capturePending=false; Status(L"Не удалось получить изображение страницы."); return S_OK; }
                     LARGE_INTEGER zero{}; if(FAILED(g_currentFrame->Seek(zero,STREAM_SEEK_SET,nullptr))) { g_capturePending=false; Status(L"Не удалось прочитать буфер снимка страницы."); return S_OK; }
                     Bitmap page(g_currentFrame.Get());
@@ -354,6 +355,7 @@ void ReadCurrent() {
                     } else Status(L"В найденных изображениях текст не обнаружен.");
                     g_capturePending=false;
                     return S_OK;
+                    } catch(...) { g_capturePending=false; Status(L"Ошибка распознавания текста на снимке."); return S_OK; }
                   }).Get());
               if(FAILED(captureHr)) { g_capturePending=false; Status(L"Ошибка захвата изображения комикса."); }
               return S_OK;
