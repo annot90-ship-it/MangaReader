@@ -1,30 +1,30 @@
-name: Windows build
-
+name: Сборка MangaReader для Windows
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - name: Checkout
+      - name: Получение исходного кода
         uses: actions/checkout@v4
-
-      - name: Configure
-        run: cmake -S . -B build -A x64
-
-      - name: Build
+      - name: Установка WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -OutputDirectory packages -NonInteractive
+          $pkg = Get-ChildItem packages -Directory -Filter "Microsoft.Web.WebView2.*" | Select-Object -First 1
+          "WEBVIEW2_DIR=$($pkg.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Настройка проекта
+        run: cmake -S . -B build -A x64 "-DWEBVIEW2_DIR=$env:WEBVIEW2_DIR"
+      - name: Сборка
         run: cmake --build build --config Release
-
-      - name: Package
+      - name: Упаковка
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item build/Release/MangaReader.exe dist/
-
-      - name: Upload Windows package
+      - name: Публикация готового EXE
         uses: actions/upload-artifact@v4
         with:
           name: MangaReader-Windows-x64
