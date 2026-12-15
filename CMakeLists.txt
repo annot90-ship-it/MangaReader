@@ -14,5 +14,5 @@ add_executable(MangaReader
     src/main.cpp
 )
 
-target_compile_definitions(MangaReader PRIVATE UNICODE _UNICODE)
+target_compile_definitions(MangaReader PRIVATE UNICODE _UNICODE _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
 target_link_libraries(MangaReader PRIVATE sapi ole32 user32 gdi32 windowsapp)
