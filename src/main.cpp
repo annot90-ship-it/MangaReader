@@ -2,8 +2,6 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
-#include <sapi.h>
-#include <sphelper.h>
 #include <wrl.h>
 #include <WebView2.h>
 #include <winrt/base.h>
@@ -27,6 +25,11 @@
 #include <cwctype>
 #include <regex>
 #include <memory>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
+#include <mmsystem.h>
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -39,7 +42,7 @@ using namespace winrt::Windows::Globalization;
 namespace fs = std::filesystem;
 
 namespace {
-constexpr int ID_URL=101, ID_GO=102, ID_IMAGES=103, ID_LIBRARY=104, ID_READ=105, ID_PAUSE=106, ID_PREV=107, ID_NEXT=108, ID_TITLE=109, ID_NAV_LIBRARY=110, ID_NAV_WEB=111, ID_NAV_LOCAL=112;
+constexpr int ID_URL=101, ID_GO=102, ID_IMAGES=103, ID_LIBRARY=104, ID_READ=105, ID_PAUSE=106, ID_PREV=107, ID_NEXT=108, ID_TITLE=109, ID_NAV_LIBRARY=110, ID_NAV_WEB=111, ID_NAV_LOCAL=112, ID_VOICE=113;
 constexpr int SIDEBAR_W=224, TOP_H=118, FOOTER_H=62;
 bool g_isFullscreen=false; WINDOWPLACEMENT g_placement{sizeof(WINDOWPLACEMENT)}; DWORD g_savedStyle=0;
 HWND g_hwnd{}, g_url{}, g_title{}, g_status{};
@@ -54,6 +57,13 @@ HBRUSH g_darkBrush{}, g_panelBrush{}, g_sidebarBrush{}, g_accentBrush{};
 HFONT g_uiFont{};
 std::wstring g_lastText;
 std::deque<std::wstring> g_spokenHistory;
+std::deque<std::wstring> g_audioQueue;
+std::mutex g_audioMutex;
+std::condition_variable g_audioReady;
+std::thread g_audioWorker;
+std::atomic<bool> g_audioStopping{false};
+int g_voiceMode=0;
+HWND g_voiceSelector{};
 ComPtr<IStream> g_currentFrame;
 std::wstring NormalizePhrase(const std::wstring& value) {
     std::wstring out; bool pendingSpace=false;
@@ -64,47 +74,100 @@ std::wstring NormalizePhrase(const std::wstring& value) {
     }
     return out;
 }
+double Similarity(const std::wstring& a,const std::wstring& b) {
+    if(a.empty()||b.empty()) return 0.0;
+    const size_t longest=(std::max)(a.size(),b.size());
+    std::vector<size_t> previous(b.size()+1),current(b.size()+1);
+    for(size_t j=0;j<=b.size();++j) previous[j]=j;
+    for(size_t i=1;i<=a.size();++i) {
+        current[0]=i;
+        for(size_t j=1;j<=b.size();++j)
+            current[j]=(std::min)({current[j-1]+1,previous[j]+1,previous[j-1]+(a[i-1]==b[j-1]?0u:1u)});
+        previous.swap(current);
+    }
+    return 1.0-static_cast<double>(previous[b.size()])/static_cast<double>(longest);
+}
 bool AlreadySpoken(const std::wstring& phrase) {
     const auto key=NormalizePhrase(phrase);
     if(key.empty()) return true;
-    for(const auto& spoken:g_spokenHistory) {
-        if(key==spoken) return true;
-        if(key.size()>=8 && spoken.size()>=8 &&
-           (key.find(spoken)!=std::wstring::npos || spoken.find(key)!=std::wstring::npos)) return true;
-    }
+    for(const auto& spoken:g_spokenHistory) if(Similarity(key,spoken)>0.70) return true;
     g_spokenHistory.push_back(key);
-    if(g_spokenHistory.size()>15) g_spokenHistory.pop_front();
+    if(g_spokenHistory.size()>30) g_spokenHistory.pop_front();
     return false;
 }
-ComPtr<ISpVoice> g_voice;
 OcrEngine g_ocr{nullptr};
-
-fs::path AppRoot() {
-    wchar_t p[MAX_PATH]{};
-    GetEnvironmentVariableW(L"LOCALAPPDATA",p,MAX_PATH);
-    return fs::path(p)/L"MangaReader";
+fs::path ExecutableRoot() {
+    wchar_t path[32768]{};
+    GetModuleFileNameW(nullptr,path,32768);
+    return fs::path(path).parent_path();
 }
-std::wstring SafeName(std::wstring s) {
-    for (auto& c:s)
-        if (c==L'<'||c==L'>'||c==L':'||c==L'"'||c==L'/'||c==L'\\'||c==L'|'||c==L'?'||c==L'*') c=L'_';
-    while(!s.empty() && (s.back()==L'.'||s.back()==L' ')) s.pop_back();
-    return s.empty()?L"Без названия":s;
-}
-void Status(const std::wstring& s) { if(g_status) SetWindowTextW(g_status,s.c_str()); }
-void ApplyUiFont(HWND parent) {
-    g_uiFont=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
-    for(HWND child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) SendMessageW(child,WM_SETFONT,(WPARAM)g_uiFont,TRUE);
-}
-bool Speak(const std::wstring& s) {
-    if(g_isPaused || s.empty() || AlreadySpoken(s)) return false;
-    g_lastText=s;
-    if(g_voice) {
-        HRESULT hr=g_voice->Speak(s.c_str(),SPF_ASYNC|SPF_IS_NOT_XML,nullptr);
-        if(FAILED(hr)) { Status(L"Системная озвучка Windows недоступна. Проверьте установленные голоса."); return false; }
-        return true;
-    }
-    Status(L"Не удалось запустить системную озвучку Windows.");
+fs::path TtsRoot() { return ExecutableRoot()/L"resources"/L"tts"; }
+bool FemaleText(const std::wstring& text) {
+    std::wistringstream in(NormalizePhrase(text)); std::wstring word;
+    const std::vector<std::wstring> forms={L"сказала",L"подумала",L"сделала",L"ответила",L"спросила",L"улыбнулась",L"посмотрела",L"решила",L"прошептала",L"крикнула",L"была"};
+    while(in>>word) for(const auto& form:forms) if(word==form) return true;
     return false;
+}
+bool MaleText(const std::wstring& text) {
+    std::wistringstream in(NormalizePhrase(text)); std::wstring word;
+    const std::vector<std::wstring> forms={L"сказал",L"подумал",L"сделал",L"ответил",L"спросил",L"улыбнулся",L"посмотрел",L"решил",L"прошептал",L"крикнул",L"был"};
+    while(in>>word) for(const auto& form:forms) if(word==form) return true;
+    return false;
+}
+fs::path VoiceModel(const std::wstring& text) {
+    const bool female=g_voiceMode==1 || (g_voiceMode==0 && FemaleText(text) && !MaleText(text));
+    return TtsRoot()/L"voices"/(female?L"ru_RU-irina-medium.onnx":L"ru_RU-ruslan-medium.onnx");
+}
+bool SynthesizeAndPlay(const std::wstring& text) {
+    const fs::path root=TtsRoot(), python=root/L"python"/L"python.exe";
+    const fs::path model=VoiceModel(text), config=model.wstring()+L".json";
+    if(!fs::exists(python)||!fs::exists(model)||!fs::exists(config)) {
+        Status(L"Не найдены файлы Piper TTS или русские модели голосов."); return false;
+    }
+    SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
+    HANDLE outRead{},outWrite{},inRead{},inWrite{};
+    if(!CreatePipe(&outRead,&outWrite,&sa,0)) return false;
+    if(!SetHandleInformation(outRead,HANDLE_FLAG_INHERIT,0)||!CreatePipe(&inRead,&inWrite,&sa,0)) {
+        CloseHandle(outRead); CloseHandle(outWrite); return false;
+    }
+    SetHandleInformation(inWrite,HANDLE_FLAG_INHERIT,0);
+    HANDLE nullHandle=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    STARTUPINFOW si{}; si.cb=sizeof(si); si.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;
+    si.wShowWindow=SW_HIDE; si.hStdInput=inRead; si.hStdOutput=outWrite; si.hStdError=nullHandle;
+    std::wstring command=L"\""+python.wstring()+L"\" -m piper_tts --model \""+model.wstring()+L"\" --config \""+config.wstring()+L"\" --output_file -";
+    PROCESS_INFORMATION pi{};
+    BOOL ok=CreateProcessW(python.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,root.c_str(),&si,&pi);
+    CloseHandle(outWrite); CloseHandle(inRead); CloseHandle(nullHandle);
+    if(!ok) { CloseHandle(outRead); CloseHandle(inWrite); return false; }
+    DWORD written=0;
+    WriteFile(inWrite,text.data(),static_cast<DWORD>(text.size()*sizeof(wchar_t)),&written,nullptr);
+    const char nl='\n'; WriteFile(inWrite,&nl,1,&written,nullptr); CloseHandle(inWrite);
+    std::vector<uint8_t> wav; uint8_t buffer[32768]; DWORD count=0;
+    while(ReadFile(outRead,buffer,sizeof(buffer),&count,nullptr)&&count) wav.insert(wav.end(),buffer,buffer+count);
+    CloseHandle(outRead); WaitForSingleObject(pi.hProcess,INFINITE);
+    DWORD exitCode=1; GetExitCodeProcess(pi.hProcess,&exitCode);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    if(exitCode!=0||wav.size()<44) { Status(L"Ошибка синтеза речи Piper TTS."); return false; }
+    return PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()),nullptr,SND_MEMORY|SND_SYNC|SND_NODEFAULT)!=FALSE;
+}
+void AudioWorker() {
+    for(;;) {
+        std::wstring text;
+        {
+            std::unique_lock<std::mutex> lock(g_audioMutex);
+            g_audioReady.wait(lock,[]{return g_audioStopping.load()||!g_audioQueue.empty();});
+            if(g_audioStopping.load()&&g_audioQueue.empty()) return;
+            text=std::move(g_audioQueue.front()); g_audioQueue.pop_front();
+        }
+        if(!g_isPaused) SynthesizeAndPlay(text);
+    }
+}
+bool Speak(const std::wstring& text) {
+    if(g_isPaused||text.empty()||AlreadySpoken(text)) return false;
+    g_lastText=text;
+    { std::lock_guard<std::mutex> lock(g_audioMutex); g_audioQueue.push_back(text); }
+    g_audioReady.notify_one();
+    return true;
 }
 std::wstring CleanOcrLine(std::wstring value) {
     std::wstring clean;
