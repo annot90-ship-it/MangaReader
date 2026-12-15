@@ -19,9 +19,11 @@
 #include <vector>
 
 using namespace winrt;
-using namespace Windows::Graphics::Imaging;
-using namespace Windows::Media::Ocr;
-using namespace Windows::Storage::Streams;
+using winrt::Windows::Graphics::Imaging::BitmapAlphaMode;
+using winrt::Windows::Graphics::Imaging::BitmapPixelFormat;
+using winrt::Windows::Graphics::Imaging::SoftwareBitmap;
+using winrt::Windows::Media::Ocr::OcrEngine;
+using winrt::Windows::Storage::Streams::DataWriter;
 
 namespace
 {
