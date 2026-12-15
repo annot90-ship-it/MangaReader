@@ -52,7 +52,8 @@ ULONG_PTR g_gdiplus{};
 std::vector<fs::path> g_pages;
 std::size_t g_page=0;
 fs::path g_libraryRoot;
-bool g_isPaused=false, g_showBrowser=true, g_capturePending=false;
+std::atomic<bool> g_isPaused{false};
+bool g_showBrowser=true, g_capturePending=false;
 HBRUSH g_darkBrush{}, g_panelBrush{}, g_sidebarBrush{}, g_accentBrush{};
 HFONT g_uiFont{};
 std::wstring g_lastText;
@@ -62,7 +63,7 @@ std::mutex g_audioMutex;
 std::condition_variable g_audioReady;
 std::thread g_audioWorker;
 std::atomic<bool> g_audioStopping{false};
-int g_voiceMode=0;
+std::atomic<int> g_voiceMode{0};
 HWND g_voiceSelector{};
 ComPtr<IStream> g_currentFrame;
 std::wstring NormalizePhrase(const std::wstring& value) {
@@ -473,7 +474,12 @@ void ReadCurrent() {
                       if(FAILED(g_currentFrame->Seek(zero,STREAM_SEEK_SET,nullptr))) { g_capturePending=false; Status(L"Не удалось прочитать буфер снимка страницы."); return S_OK; }
                       Bitmap page(g_currentFrame.Get());
                       if(page.GetLastStatus()!=Ok) { g_capturePending=false; Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
-                      const std::wstring combined=RecognizeTwoPass(page);
+                      const UINT cropX=(std::min)(24u,page.GetWidth()/8), cropTop=(std::min)(140u,page.GetHeight()/4);
+                      const UINT cropW=page.GetWidth()-cropX*2, cropH=page.GetHeight()-cropTop;
+                      Bitmap pageCrop(cropW,cropH,PixelFormat32bppARGB);
+                      Graphics cropGraphics(&pageCrop);
+                      cropGraphics.DrawImage(&page,Rect(0,0,cropW,cropH),static_cast<INT>(cropX),static_cast<INT>(cropTop),static_cast<INT>(cropW),static_cast<INT>(cropH),UnitPixel);
+                      const std::wstring combined=RecognizeTwoPass(pageCrop);
                       if(!combined.empty()) SpeakRecognized(combined);
                       else Status(L"Текст на видимой области страницы не обнаружен.");
                       g_capturePending=false;
@@ -507,6 +513,7 @@ void Layout() {
     MoveWindow(GetDlgItem(g_hwnd,ID_PREV),SIDEBAR_W+258,72,68,34,TRUE);
     MoveWindow(GetDlgItem(g_hwnd,ID_NEXT),SIDEBAR_W+334,72,68,34,TRUE);
     MoveWindow(g_status,SIDEBAR_W+420,77,(std::max)(100,contentW-430),26,TRUE);
+    if(g_voiceSelector) MoveWindow(g_voiceSelector,22,354,180,220,TRUE);
     if(g_controller) { RECT b{SIDEBAR_W+12,TOP_H,r.right-12,r.bottom-FOOTER_H}; g_controller->put_Bounds(b); }
 }
 LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
@@ -532,8 +539,13 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         CreateWindowW(L"BUTTON",L"Онлайн-читалка",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,14,182,196,34,h,(HMENU)ID_NAV_WEB,nullptr,nullptr);
         CreateWindowW(L"BUTTON",L"Локальные страницы",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,14,222,196,34,h,(HMENU)ID_NAV_LOCAL,nullptr,nullptr);
         CreateWindowW(L"STATIC",L"ОЗВУЧИВАНИЕ",WS_CHILD|WS_VISIBLE,22,286,180,22,h,nullptr,nullptr,nullptr);
-        CreateWindowW(L"STATIC",L"Голос Windows · Русский",WS_CHILD|WS_VISIBLE,22,320,190,30,h,nullptr,nullptr,nullptr);
-        CreateWindowW(L"STATIC",L"Поддержка до Full HD",WS_CHILD|WS_VISIBLE,22,356,190,30,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"Голос Piper TTS",WS_CHILD|WS_VISIBLE,22,320,190,30,h,nullptr,nullptr,nullptr);
+        g_voiceSelector=CreateWindowW(L"COMBOBOX",L"Автоопределение",WS_CHILD|WS_VISIBLE|WS_VSCROLL|CBS_DROPDOWNLIST,22,354,180,90,h,(HMENU)ID_VOICE,nullptr,nullptr);
+        SendMessageW(g_voiceSelector,CB_ADDSTRING,0,(LPARAM)L"Автоопределение");
+        SendMessageW(g_voiceSelector,CB_ADDSTRING,0,(LPARAM)L"Женский голос");
+        SendMessageW(g_voiceSelector,CB_ADDSTRING,0,(LPARAM)L"Мужской голос");
+        SendMessageW(g_voiceSelector,CB_SETCURSEL,0,0);
+        CreateWindowW(L"STATIC",L"Оффлайн-озвучивание",WS_CHILD|WS_VISIBLE,22,392,190,30,h,nullptr,nullptr,nullptr);
         ApplyUiFont(h);
         InitBrowser(); SetTimer(h,1,2500,nullptr); return 0;
     case WM_SIZE: Layout(); return 0;
@@ -571,10 +583,12 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         case ID_NAV_WEB: g_showBrowser=true; if(g_controller) g_controller->put_IsVisible(TRUE); Status(L"Откройте сайт манхвы в онлайн-читалке."); break;
         case ID_NAV_LOCAL: if(!g_pages.empty()){g_showBrowser=false;if(g_controller)g_controller->put_IsVisible(FALSE);InvalidateRect(h,nullptr,TRUE);Status(L"Открыты локальные страницы манхвы.");}else{LoadImages();} break;
         case ID_READ: ReadCurrent(); break;
+        case ID_VOICE: if(HIWORD(w)==CBN_SELCHANGE&&g_voiceSelector) g_voiceMode=static_cast<int>(SendMessageW(g_voiceSelector,CB_GETCURSEL,0,0)); break;
         case ID_PAUSE:
             g_isPaused=!g_isPaused;
             if(g_isPaused) {
-                if(g_voice) g_voice->Speak(L"",SPF_PURGEBEFORESPEAK,nullptr);
+                { std::lock_guard<std::mutex> lock(g_audioMutex); g_audioQueue.clear(); }
+                PlaySoundW(nullptr,nullptr,SND_PURGE);
                 SetWindowTextW(GetDlgItem(h,ID_PAUSE),L"Продолжить");
                 Status(L"Чтение приостановлено.");
             } else {
@@ -607,7 +621,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         }
         EndPaint(h,&ps); return 0;
     }
-    case WM_DESTROY: KillTimer(h,1); if(g_controller) g_controller->Close(); if(g_uiFont) DeleteObject(g_uiFont); if(g_darkBrush) DeleteObject(g_darkBrush); if(g_panelBrush) DeleteObject(g_panelBrush); if(g_sidebarBrush) DeleteObject(g_sidebarBrush); if(g_accentBrush) DeleteObject(g_accentBrush); PostQuitMessage(0); return 0;
+    case WM_DESTROY: KillTimer(h,1); { std::lock_guard<std::mutex> lock(g_audioMutex); g_audioQueue.clear(); } g_audioStopping=true; g_audioReady.notify_all(); if(g_audioWorker.joinable()) g_audioWorker.join(); if(g_controller) g_controller->Close(); if(g_uiFont) DeleteObject(g_uiFont); if(g_darkBrush) DeleteObject(g_darkBrush); if(g_panelBrush) DeleteObject(g_panelBrush); if(g_sidebarBrush) DeleteObject(g_sidebarBrush); if(g_accentBrush) DeleteObject(g_accentBrush); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h,m,w,l);
 }
@@ -617,14 +631,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     GdiplusStartupInput gd; GdiplusStartup(&g_gdiplus,&gd,nullptr);
     winrt::init_apartment(apartment_type::single_threaded);
-    CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_ALL,IID_PPV_ARGS(&g_voice));
-    if(g_voice) {
-        ISpObjectToken* russianVoice=nullptr;
-        if(SUCCEEDED(SpFindBestToken(SPCAT_VOICES,L"Language=419",nullptr,&russianVoice))&&russianVoice) {
-            g_voice->SetVoice(russianVoice);
-            russianVoice->Release();
-        }
-    }
+    g_audioWorker=std::thread(AudioWorker);
     Language russianLanguage(L"ru-RU");
     if(OcrEngine::IsLanguageSupported(russianLanguage))
         g_ocr=OcrEngine::TryCreateFromLanguage(russianLanguage);
