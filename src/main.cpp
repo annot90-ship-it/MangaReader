@@ -6,6 +6,8 @@
 #include <wrl.h>
 #include <WebView2.h>
 #include <winrt/base.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Media.Ocr.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -93,7 +95,7 @@ std::wstring RecognizeTwoPass(Bitmap& source) {
     graphics.DrawImage(&source,0,0,source.GetWidth(),source.GetHeight());
     UINT w=enhanced.GetWidth(), h=enhanced.GetHeight();
     BitmapData data{}; Rect rect(0,0,w,h);
-    if(enhanced.LockBits(&rect,ImageLockModeReadWrite,PixelFormat32bppARGB,&data)==Ok) {
+    if(enhanced.LockBits(&rect,(ImageLockModeRead | ImageLockModeWrite),PixelFormat32bppARGB,&data)==Ok) {
         for(UINT y=0;y<h;y++) {
             auto* row=reinterpret_cast<uint8_t*>(data.Scan0)+static_cast<ptrdiff_t>(y)*data.Stride;
             for(UINT x=0;x<w;x++) {
