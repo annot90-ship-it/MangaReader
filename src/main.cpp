@@ -1,297 +1,277 @@
 #define NOMINMAX
 #include <windows.h>
+#include <commdlg.h>
+#include <shellapi.h>
 #include <sapi.h>
 #include <wrl.h>
+#include <WebView2.h>
 #include <winrt/base.h>
-#include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Media.Ocr.h>
 #include <winrt/Windows.Storage.Streams.h>
-
+#include <gdiplus.h>
 #include <algorithm>
-#include <atomic>
-#include <chrono>
+#include <cstddef>
 #include <cstdint>
-#include <cwctype>
-#include <iostream>
-#include <mutex>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
-#include <thread>
 #include <vector>
 
+using Microsoft::WRL::Callback;
+using Microsoft::WRL::ComPtr;
+using namespace Gdiplus;
 using namespace winrt;
-using winrt::Windows::Graphics::Imaging::BitmapAlphaMode;
-using winrt::Windows::Graphics::Imaging::BitmapPixelFormat;
-using winrt::Windows::Graphics::Imaging::SoftwareBitmap;
-using winrt::Windows::Media::Ocr::OcrEngine;
-using winrt::Windows::Storage::Streams::DataWriter;
+using namespace winrt::Windows::Graphics::Imaging;
+using namespace winrt::Windows::Media::Ocr;
+using namespace winrt::Windows::Storage::Streams;
+namespace fs = std::filesystem;
 
-namespace
-{
-    HHOOK g_mouseHook = nullptr;
-    std::atomic<unsigned long long> g_scrollCounter{ 0 };
-    std::atomic<bool> g_paused{ false };
-    std::atomic<bool> g_stopWorker{ false };
-    std::mutex g_resultMutex;
-    std::wstring g_pendingSpeech;
-    std::wstring g_workerError;
+namespace {
+constexpr int ID_URL=101, ID_GO=102, ID_IMAGES=103, ID_LIBRARY=104, ID_READ=105, ID_PAUSE=106, ID_PREV=107, ID_NEXT=108, ID_TITLE=109;
+HWND g_hwnd{}, g_url{}, g_title{}, g_status{};
+ComPtr<ICoreWebView2Controller> g_controller;
+ComPtr<ICoreWebView2> g_webview;
+ULONG_PTR g_gdiplus{};
+std::vector<fs::path> g_pages;
+std::size_t g_page=0;
+fs::path g_libraryRoot;
+bool g_isPaused=false, g_showBrowser=true;
+std::wstring g_lastText;
+ComPtr<ISpVoice> g_voice;
+OcrEngine g_ocr{nullptr};
 
-    LRESULT CALLBACK MouseHookProc(int code, WPARAM message, LPARAM data)
-    {
-        if (code == HC_ACTION && message == WM_MOUSEWHEEL)
-            ++g_scrollCounter;
-        return CallNextHookEx(g_mouseHook, code, message, data);
+fs::path AppRoot() {
+    wchar_t p[MAX_PATH]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA",p,MAX_PATH);
+    return fs::path(p)/L"MangaReader";
+}
+std::wstring SafeName(std::wstring s) {
+    for (auto& c:s)
+        if (c==L'<'||c==L'>'||c==L':'||c==L'"'||c==L'/'||c==L'\\'||c==L'|'||c==L'?'||c==L'*') c=L'_';
+    while(!s.empty() && (s.back()==L'.'||s.back()==L' ')) s.pop_back();
+    return s.empty()?L"Без названия":s;
+}
+void Status(const std::wstring& s) { if(g_status) SetWindowTextW(g_status,s.c_str()); }
+void Speak(const std::wstring& s) {
+    if(g_isPaused || s.empty() || s==g_lastText) return;
+    g_lastText=s;
+    if(g_voice) g_voice->Speak(s.c_str(),SPF_ASYNC|SPF_IS_NOT_XML,nullptr);
+}
+std::wstring OcrBitmap(Bitmap& bmp) {
+    if(!g_ocr) return L"";
+    UINT w=bmp.GetWidth(), h=bmp.GetHeight();
+    if(!w||!h||w>8000||h>12000) return L"";
+    BitmapData data{}; Rect rect(0,0,w,h);
+    if(bmp.LockBits(&rect,ImageLockModeRead,PixelFormat32bppARGB,&data)!=Ok) return L"";
+    std::vector<uint8_t> px(static_cast<size_t>(w)*h*4);
+    for(UINT y=0;y<h;y++) {
+        auto* src=reinterpret_cast<uint8_t*>(data.Scan0)+static_cast<ptrdiff_t>(y)*data.Stride;
+        std::memcpy(px.data()+static_cast<size_t>(y)*w*4,src,static_cast<size_t>(w)*4);
     }
-
-    std::vector<std::uint8_t> CaptureScreen(UINT& width, UINT& height)
-    {
-        const int screenWidth = GetSystemMetrics(SM_CXSCREEN);
-        const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
-        width = static_cast<UINT>(screenWidth);
-        height = static_cast<UINT>(screenHeight);
-
-        HDC screen = GetDC(nullptr);
-        HDC memory = CreateCompatibleDC(screen);
-        HBITMAP bitmap = CreateCompatibleBitmap(screen, screenWidth, screenHeight);
-        HGDIOBJ oldBitmap = SelectObject(memory, bitmap);
-
-        BitBlt(memory, 0, 0, screenWidth, screenHeight, screen, 0, 0, SRCCOPY | CAPTUREBLT);
-
-        BITMAPINFO info{};
-        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        info.bmiHeader.biWidth = screenWidth;
-        info.bmiHeader.biHeight = -screenHeight;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        info.bmiHeader.biCompression = BI_RGB;
-
-        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(screenWidth) * screenHeight * 4);
-        GetDIBits(memory, bitmap, 0, screenHeight, pixels.data(), &info, DIB_RGB_COLORS);
-
-        SelectObject(memory, oldBitmap);
-        DeleteObject(bitmap);
-        DeleteDC(memory);
-        ReleaseDC(nullptr, screen);
-        return pixels;
+    bmp.UnlockBits(&data);
+    DataWriter writer; writer.WriteBytes(array_view<uint8_t const>(px));
+    auto sb=SoftwareBitmap::CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat::Bgra8,w,h,BitmapAlphaMode::Ignore);
+    auto result=g_ocr.RecognizeAsync(sb).get();
+    std::wstring out;
+    for(auto const& line:result.Lines()) {
+        std::wstring t=line.Text().c_str();
+        size_t letters=0; for(wchar_t c:t) if(iswalpha(c)) ++letters;
+        if(letters<2) continue;
+        if(!out.empty()) out+=L"\n";
+        out+=t;
     }
-
-    std::wstring RecognizeText(const std::vector<std::uint8_t>& pixels, UINT width, UINT height,
-        const OcrEngine& engine)
-    {
-        DataWriter writer;
-        writer.WriteBytes(array_view<std::uint8_t const>(pixels));
-        auto buffer = writer.DetachBuffer();
-
-        auto bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-            buffer, BitmapPixelFormat::Bgra8, width, height, BitmapAlphaMode::Ignore);
-
-        auto result = engine.RecognizeAsync(bitmap).get();
+    return out;
+}
+std::wstring RecognizeTwoPass(Bitmap& source) {
+    // Проход 1: обычное изображение — реплики в облачках.
+    std::wstring first=OcrBitmap(source);
+    // Проход 2: контрастное изображение — надписи поверх рисунка.
+    Bitmap enhanced(source.GetWidth(),source.GetHeight(),PixelFormat32bppARGB);
+    Graphics graphics(&enhanced);
+    graphics.DrawImage(&source,0,0,source.GetWidth(),source.GetHeight());
+    UINT w=enhanced.GetWidth(), h=enhanced.GetHeight();
+    BitmapData data{}; Rect rect(0,0,w,h);
+    if(enhanced.LockBits(&rect,ImageLockModeReadWrite,PixelFormat32bppARGB,&data)==Ok) {
+        for(UINT y=0;y<h;y++) {
+            auto* row=reinterpret_cast<uint8_t*>(data.Scan0)+static_cast<ptrdiff_t>(y)*data.Stride;
+            for(UINT x=0;x<w;x++) {
+                auto* q=row+x*4;
+                int gray=(q[0]*11+q[1]*59+q[2]*30)/100;
+                uint8_t v=gray<178?0:255;
+                q[0]=q[1]=q[2]=v;
+            }
+        }
+        enhanced.UnlockBits(&data);
+    }
+    std::wstring second=OcrBitmap(enhanced);
+    if(first.empty()) return second;
+    if(second.empty()||second==first) return first;
+    return first+L"\n"+second;
+}
+void SaveProgress() {
+    if(g_pages.empty()||g_libraryRoot.empty()) return;
+    fs::create_directories(g_libraryRoot);
+    std::wofstream f(g_libraryRoot/L"progress.txt");
+    f<<(g_page+1)<<L"\n";
+}
+void LoadImages() {
+    wchar_t files[32768]{};
+    OPENFILENAMEW ofn{}; ofn.lStructSize=sizeof(ofn); ofn.hwndOwner=g_hwnd;
+    ofn.lpstrFile=files; ofn.nMaxFile=32768;
+    ofn.lpstrFilter=L"Изображения манхвы\0*.jpg;*.jpeg;*.png;*.bmp;*.webp\0Все файлы\0*.*\0";
+    ofn.Flags=OFN_EXPLORER|OFN_ALLOWMULTISELECT|OFN_FILEMUSTEXIST;
+    if(!GetOpenFileNameW(&ofn)) return;
+    std::vector<fs::path> selected;
+    wchar_t* p=files; fs::path directory=p; p+=wcslen(p)+1;
+    if(*p==0) selected.push_back(directory);
+    else while(*p) { selected.push_back(directory/p); p+=wcslen(p)+1; }
+    int n=GetWindowTextLengthW(g_title);
+    std::vector<wchar_t> title(static_cast<size_t>(n)+1);
+    GetWindowTextW(g_title,title.data(),n+1);
+    std::wstring name=SafeName(title.data());
+    g_libraryRoot=AppRoot()/L"Библиотека"/name;
+    fs::path pagesFolder=g_libraryRoot/L"Страницы";
+    fs::create_directories(pagesFolder);
+    g_pages.clear();
+    for(auto& src:selected) {
+        fs::path dst=pagesFolder/(std::to_wstring(g_pages.size()+1)+src.extension().wstring());
+        std::error_code ec;
+        fs::copy_file(src,dst,fs::copy_options::overwrite_existing,ec);
+        if(!ec) g_pages.push_back(dst);
+    }
+    g_page=0; g_showBrowser=false;
+    if(g_controller) g_controller->put_IsVisible(FALSE);
+    InvalidateRect(g_hwnd,nullptr,TRUE);
+    Status(L"Загружено и сохранено страниц: "+std::to_wstring(g_pages.size()));
+}
+void Navigate() {
+    int n=GetWindowTextLengthW(g_url);
+    std::vector<wchar_t> value(static_cast<size_t>(n)+1);
+    GetWindowTextW(g_url,value.data(),n+1);
+    std::wstring url=value.data();
+    if(url.find(L"://")==std::wstring::npos) url=L"https://"+url;
+    if(g_webview) {
+        g_webview->Navigate(url.c_str()); g_showBrowser=true;
+        if(g_controller) g_controller->put_IsVisible(TRUE);
+    }
+}
+void InitBrowser() {
+    CreateCoreWebView2EnvironmentWithOptions(nullptr,nullptr,nullptr,
+      Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+       [](HRESULT hr,ICoreWebView2Environment* env)->HRESULT {
+        if(FAILED(hr)||!env) { Status(L"Браузер недоступен. Установите Microsoft Edge WebView2 Runtime."); return hr; }
+        return env->CreateCoreWebView2Controller(g_hwnd,
+         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
+          [](HRESULT result,ICoreWebView2Controller* controller)->HRESULT {
+           if(FAILED(result)||!controller) return result;
+           g_controller=controller; g_controller->get_CoreWebView2(&g_webview);
+           RECT rc{}; GetClientRect(g_hwnd,&rc); rc.top=82;
+           g_controller->put_Bounds(rc); g_controller->put_IsVisible(TRUE);
+           return S_OK;
+          }).Get());
+       }).Get());
+}
+void ReadCurrent() {
+    try {
         std::wstring text;
-        for (const auto& line : result.Lines())
-        {
-            const std::wstring lineText = line.Text().c_str();
-            const auto words = line.Words();
-            if (words.Size() == 0)
-                continue;
-
-            auto bounds = words.GetAt(0).BoundingRect();
-            for (std::uint32_t i = 1; i < words.Size(); ++i)
-            {
-                const auto wordBounds = words.GetAt(i).BoundingRect();
-                const float left = (std::min)(bounds.X, wordBounds.X);
-                const float top = (std::min)(bounds.Y, wordBounds.Y);
-                const float right = (std::max)(bounds.X + bounds.Width, wordBounds.X + wordBounds.Width);
-                const float bottom = (std::max)(bounds.Y + bounds.Height, wordBounds.Y + wordBounds.Height);
-                bounds.X = left;
-                bounds.Y = top;
-                bounds.Width = right - left;
-                bounds.Height = bottom - top;
+        if(!g_showBrowser && !g_pages.empty()) {
+            Bitmap bmp(g_pages[g_page].c_str());
+            text=RecognizeTwoPass(bmp);
+            SaveProgress();
+        } else if(g_showBrowser && g_controller) {
+            RECT rc{}; GetClientRect(g_hwnd,&rc); POINT pt{0,82}; ClientToScreen(g_hwnd,&pt);
+            int w=rc.right, h=rc.bottom-82; if(w<=0||h<=0) return;
+            HDC screen=GetDC(nullptr), memory=CreateCompatibleDC(screen);
+            HBITMAP hb=CreateCompatibleBitmap(screen,w,h);
+            HGDIOBJ old=SelectObject(memory,hb);
+            BitBlt(memory,0,0,w,h,screen,pt.x,pt.y,SRCCOPY|CAPTUREBLT);
+            Bitmap bmp(hb,nullptr);
+            text=RecognizeTwoPass(bmp);
+            SelectObject(memory,old); DeleteObject(hb); DeleteDC(memory); ReleaseDC(nullptr,screen);
+        }
+        if(!text.empty()) { Speak(text); Status(L"Текст распознан."); }
+        else Status(L"Текст не обнаружен.");
+    } catch(...) { Status(L"Ошибка OCR. Проверьте языковые пакеты распознавания Windows."); }
+}
+void Layout() {
+    RECT r{}; GetClientRect(g_hwnd,&r);
+    MoveWindow(g_url,12,12,r.right-500,30,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_GO),r.right-480,12,70,30,TRUE);
+    MoveWindow(g_title,r.right-400,12,220,30,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_IMAGES),r.right-172,12,78,30,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_LIBRARY),r.right-90,12,78,30,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_READ),12,48,100,28,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_PAUSE),118,48,100,28,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_PREV),224,48,55,28,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_NEXT),285,48,55,28,TRUE);
+    MoveWindow(g_status,350,51,r.right-362,24,TRUE);
+    if(g_controller) { RECT b{0,82,r.right,r.bottom}; g_controller->put_Bounds(b); }
+}
+LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
+    switch(m) {
+    case WM_CREATE:
+        g_hwnd=h;
+        g_url=CreateWindowW(L"EDIT",L"https://",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,0,0,0,0,h,(HMENU)ID_URL,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Открыть",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_GO,nullptr,nullptr);
+        g_title=CreateWindowW(L"EDIT",L"Название манхвы",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,0,0,0,0,h,(HMENU)ID_TITLE,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Добавить страницы",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_IMAGES,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Библиотека",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_LIBRARY,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Читать",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_READ,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Пауза",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_PAUSE,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Назад",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_PREV,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Далее",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_NEXT,nullptr,nullptr);
+        g_status=CreateWindowW(L"STATIC",L"Готово к чтению",WS_CHILD|WS_VISIBLE,0,0,0,0,h,nullptr,nullptr,nullptr);
+        InitBrowser(); SetTimer(h,1,2500,nullptr); return 0;
+    case WM_SIZE: Layout(); return 0;
+    case WM_COMMAND:
+        switch(LOWORD(w)) {
+        case ID_GO: Navigate(); break;
+        case ID_IMAGES: LoadImages(); break;
+        case ID_LIBRARY: fs::create_directories(AppRoot()/L"Библиотека"); ShellExecuteW(h,L"open",(AppRoot()/L"Библиотека").c_str(),nullptr,nullptr,SW_SHOW); break;
+        case ID_READ: ReadCurrent(); break;
+        case ID_PAUSE:
+            g_isPaused=!g_isPaused;
+            if(g_voice) g_voice->Speak(L"",SPF_PURGEBEFORESPEAK,nullptr);
+            SetWindowTextW(GetDlgItem(h,ID_PAUSE),g_isPaused?L"Продолжить":L"Пауза"); break;
+        case ID_PREV: if(g_page>0){--g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();} break;
+        case ID_NEXT: if(g_page+1<g_pages.size()){++g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();} break;
+        } return 0;
+    case WM_TIMER: if(g_showBrowser&&!g_isPaused) ReadCurrent(); return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps); RECT r{}; GetClientRect(h,&r);
+        if(!g_showBrowser&&!g_pages.empty()) {
+            Graphics gr(dc); Bitmap bmp(g_pages[g_page].c_str());
+            if(bmp.GetLastStatus()==Ok && bmp.GetWidth() && bmp.GetHeight()) {
+                float sx=static_cast<float>(r.right)/bmp.GetWidth();
+                float sy=static_cast<float>(r.bottom-82)/bmp.GetHeight();
+                float scale=(std::min)(sx,sy);
+                int dw=static_cast<int>(bmp.GetWidth()*scale), dh=static_cast<int>(bmp.GetHeight()*scale);
+                gr.DrawImage(&bmp,(r.right-dw)/2,82+(r.bottom-82-dh)/2,dw,dh);
             }
-
-            if (lineText.size() < 3 || bounds.Height < 8.0f || bounds.Width < 10.0f)
-                continue;
-
-            std::size_t letters = 0;
-            for (wchar_t ch : lineText)
-                if (std::iswalpha(ch))
-                    ++letters;
-
-            if (letters < 2 || letters * 2 < lineText.size())
-                continue;
-
-            if (!text.empty())
-                text += L"\n";
-            text += lineText;
         }
-        return text;
+        EndPaint(h,&ps); return 0;
     }
-
-    void OcrWorker()
-    {
-        try
-        {
-            winrt::init_apartment(apartment_type::multi_threaded);
-            auto engine = OcrEngine::TryCreateFromUserProfileLanguages();
-            if (!engine)
-                throw hresult_error(E_FAIL, L"Windows OCR engine is unavailable. Install a supported OCR language in Windows.");
-
-            auto processedScroll = g_scrollCounter.load();
-            while (!g_stopWorker.load())
-            {
-                if (g_paused.load())
-                {
-                    processedScroll = g_scrollCounter.load();
-                    std::this_thread::sleep_for(std::chrono::milliseconds(80));
-                    continue;
-                }
-
-                const auto currentScroll = g_scrollCounter.load();
-                if (currentScroll == processedScroll)
-                {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
-                    continue;
-                }
-
-                std::this_thread::sleep_for(std::chrono::milliseconds(300));
-                processedScroll = g_scrollCounter.load();
-                if (g_paused.load() || g_stopWorker.load())
-                    continue;
-
-                UINT width = 0, height = 0;
-                const auto pixels = CaptureScreen(width, height);
-                const auto recognized = RecognizeText(pixels, width, height, engine);
-                if (!recognized.empty())
-                {
-                    std::lock_guard<std::mutex> lock(g_resultMutex);
-                    g_pendingSpeech = recognized;
-                }
-            }
-            winrt::uninit_apartment();
-        }
-        catch (const hresult_error& error)
-        {
-            std::lock_guard<std::mutex> lock(g_resultMutex);
-            g_workerError = error.message().c_str();
-        }
-        catch (...)
-        {
-            std::lock_guard<std::mutex> lock(g_resultMutex);
-            g_workerError = L"Unknown OCR worker error.";
-        }
+    case WM_DESTROY: KillTimer(h,1); if(g_controller) g_controller->Close(); PostQuitMessage(0); return 0;
     }
-
-    class Speech
-    {
-    public:
-        Speech()
-        {
-            const HRESULT hr = CoCreateInstance(CLSID_SpVoice, nullptr, CLSCTX_ALL,
-                IID_ISpVoice, reinterpret_cast<void**>(m_voice.put()));
-            if (FAILED(hr))
-                throw hresult_error(hr, L"Windows SAPI voice could not be initialized.");
-        }
-
-        void Speak(const std::wstring& text)
-        {
-            if (!text.empty())
-                m_voice->Speak(text.c_str(), SPF_ASYNC | SPF_IS_NOT_XML, nullptr);
-        }
-
-        void Stop()
-        {
-            m_voice->Speak(L"", SPF_PURGEBEFORESPEAK, nullptr);
-        }
-
-    private:
-        com_ptr<ISpVoice> m_voice;
-    };
+    return DefWindowProcW(h,m,w,l);
+}
 }
 
-int wmain()
-{
-    try
-    {
-        SetProcessDPIAware();
-        winrt::init_apartment(apartment_type::multi_threaded);
-        Speech speech;
-
-        g_mouseHook = SetWindowsHookExW(WH_MOUSE_LL, MouseHookProc, GetModuleHandleW(nullptr), 0);
-        if (!g_mouseHook)
-            throw hresult_error(HRESULT_FROM_WIN32(GetLastError()), L"Could not install mouse scroll hook.");
-
-        const HWND console = GetConsoleWindow();
-        if (console)
-            ShowWindow(console, SW_MINIMIZE);
-
-        std::wcout << L"MangaReader is running.\n"
-            << L"Scroll the comic manually. F6: pause, F7: resume, Esc: exit.\n";
-
-        std::thread ocrThread(OcrWorker);
-        bool paused = false;
-
-        while (!(GetAsyncKeyState(VK_ESCAPE) & 0x8000))
-        {
-            MSG message{};
-            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
-            {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-
-            if (GetAsyncKeyState(VK_F6) & 1)
-            {
-                paused = true;
-                g_paused = true;
-                speech.Stop();
-                std::lock_guard<std::mutex> lock(g_resultMutex);
-                g_pendingSpeech.clear();
-            }
-            if (GetAsyncKeyState(VK_F7) & 1)
-            {
-                paused = false;
-                g_paused = false;
-            }
-
-            std::wstring textToSpeak;
-            std::wstring workerError;
-            {
-                std::lock_guard<std::mutex> lock(g_resultMutex);
-                if (!paused)
-                    textToSpeak.swap(g_pendingSpeech);
-                workerError.swap(g_workerError);
-            }
-
-            if (!workerError.empty())
-                std::wcerr << L"MangaReader OCR error: " << workerError << L"\n";
-            if (!textToSpeak.empty() && !paused)
-                speech.Speak(textToSpeak);
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-
-        g_stopWorker = true;
-        if (ocrThread.joinable())
-            ocrThread.join();
-
-        speech.Stop();
-        UnhookWindowsHookEx(g_mouseHook);
-        g_mouseHook = nullptr;
-        winrt::uninit_apartment();
-        return 0;
-    }
-    catch (const hresult_error& error)
-    {
-        std::wcerr << L"MangaReader error: " << error.message().c_str() << L"\n";
-        if (g_mouseHook)
-            UnhookWindowsHookEx(g_mouseHook);
-        return 1;
-    }
-    catch (...)
-    {
-        std::wcerr << L"Unknown MangaReader error.\n";
-        if (g_mouseHook)
-            UnhookWindowsHookEx(g_mouseHook);
-        return 1;
-    }
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
+    SetProcessDPIAware();
+    GdiplusStartupInput gd; GdiplusStartup(&g_gdiplus,&gd,nullptr);
+    winrt::init_apartment(apartment_type::single_threaded);
+    CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_ALL,IID_PPV_ARGS(&g_voice));
+    g_ocr=OcrEngine::TryCreateFromUserProfileLanguages();
+    WNDCLASSW wc{}; wc.lpfnWndProc=WndProc; wc.hInstance=instance;
+    wc.lpszClassName=L"MangaReaderWindow"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
+    wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1); RegisterClassW(&wc);
+    HWND window=CreateWindowW(wc.lpszClassName,L"Читалка манхвы",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
+        CW_USEDEFAULT,CW_USEDEFAULT,1200,800,nullptr,nullptr,instance,nullptr);
+    if(!window) return 1;
+    ShowWindow(window,show); UpdateWindow(window);
+    MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
+    GdiplusShutdown(g_gdiplus); winrt::uninit_apartment(); return 0;
 }
