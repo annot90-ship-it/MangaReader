@@ -106,6 +106,22 @@ fs::path ExecutableRoot() {
     return fs::path(path).parent_path();
 }
 fs::path TtsRoot() { return ExecutableRoot()/L"resources"/L"tts"; }
+fs::path AppRoot() {
+    wchar_t p[MAX_PATH]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA",p,MAX_PATH);
+    return fs::path(p)/L"MangaReader";
+}
+std::wstring SafeName(std::wstring s) {
+    for (auto& c:s)
+        if (c==L'<'||c==L'>'||c==L':'||c==L'"'||c==L'/'||c==L'\\'||c==L'|'||c==L'?'||c==L'*') c=L'_';
+    while(!s.empty() && (s.back()==L'.'||s.back()==L' ')) s.pop_back();
+    return s.empty()?L"Без названия":s;
+}
+void Status(const std::wstring& s) { if(g_status) SetWindowTextW(g_status,s.c_str()); }
+void ApplyUiFont(HWND parent) {
+    g_uiFont=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
+    for(HWND child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) SendMessageW(child,WM_SETFONT,(WPARAM)g_uiFont,TRUE);
+}
 bool FemaleText(const std::wstring& text) {
     std::wistringstream in(NormalizePhrase(text)); std::wstring word;
     const std::vector<std::wstring> forms={L"сказала",L"подумала",L"сделала",L"ответила",L"спросила",L"улыбнулась",L"посмотрела",L"решила",L"прошептала",L"крикнула",L"была"};
