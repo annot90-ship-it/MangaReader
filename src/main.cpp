@@ -342,8 +342,14 @@ void ReadCurrent() {
                     }
                     if(!combined.empty()) {
                       std::wistringstream lines(combined); std::wstring phrase; bool spoken=false;
-                      const auto historyBefore=g_spokenHistory.size();
-                      while(std::getline(lines,phrase)) { if(!phrase.empty()) { const auto before=g_spokenHistory.size(); Speak(phrase); if(g_spokenHistory.size()!=before || (before==15&& !g_spokenHistory.empty())) spoken=true; } }
+                      while(std::getline(lines,phrase)) {
+                        if(!phrase.empty()) {
+                          const auto key=NormalizePhrase(phrase);
+                          const bool isNew=!key.empty()&&std::find(g_spokenHistory.begin(),g_spokenHistory.end(),key)==g_spokenHistory.end();
+                          Speak(phrase);
+                          if(isNew) spoken=true;
+                        }
+                      }
                       Status(spoken?L"Озвучены новые реплики.":L"Новых реплик нет: повторы пропущены.");
                     } else Status(L"В найденных изображениях текст не обнаружен.");
                     g_capturePending=false;
