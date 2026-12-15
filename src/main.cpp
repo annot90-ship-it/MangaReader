@@ -39,7 +39,7 @@ ULONG_PTR g_gdiplus{};
 std::vector<fs::path> g_pages;
 std::size_t g_page=0;
 fs::path g_libraryRoot;
-bool g_isPaused=false, g_showBrowser=true;
+bool g_isPaused=false, g_showBrowser=true, g_capturePending=false;
 std::wstring g_lastText;
 ComPtr<ISpVoice> g_voice;
 OcrEngine g_ocr{nullptr};
@@ -176,26 +176,43 @@ void InitBrowser() {
        }).Get());
 }
 void ReadCurrent() {
+    if(g_isPaused || g_capturePending) return;
     try {
-        std::wstring text;
-        if(!g_showBrowser && !g_pages.empty()) {
+        if(!g_showBrowser) {
+            if(g_pages.empty()) return;
             Bitmap bmp(g_pages[g_page].c_str());
-            text=RecognizeTwoPass(bmp);
+            std::wstring text=RecognizeTwoPass(bmp);
+            if(!text.empty()) { Speak(text); Status(L"Текст страницы распознан."); }
+            else Status(L"Текст на странице не обнаружен.");
             SaveProgress();
-        } else if(g_showBrowser && g_controller) {
-            RECT rc{}; GetClientRect(g_hwnd,&rc); POINT pt{0,82}; ClientToScreen(g_hwnd,&pt);
-            int w=rc.right, h=rc.bottom-82; if(w<=0||h<=0) return;
-            HDC screen=GetDC(nullptr), memory=CreateCompatibleDC(screen);
-            HBITMAP hb=CreateCompatibleBitmap(screen,w,h);
-            HGDIOBJ old=SelectObject(memory,hb);
-            BitBlt(memory,0,0,w,h,screen,pt.x,pt.y,SRCCOPY|CAPTUREBLT);
-            Bitmap bmp(hb,nullptr);
-            text=RecognizeTwoPass(bmp);
-            SelectObject(memory,old); DeleteObject(hb); DeleteDC(memory); ReleaseDC(nullptr,screen);
+            return;
         }
-        if(!text.empty()) { Speak(text); Status(L"Текст распознан."); }
-        else Status(L"Текст не обнаружен.");
-    } catch(...) { Status(L"Ошибка OCR. Проверьте языковые пакеты распознавания Windows."); }
+        // Захват только содержимого встроенного WebView2 — не рабочего стола.
+        if(!g_webview || !g_controller) return;
+        g_capturePending=true;
+        ComPtr<IStream> stream;
+        HRESULT hr=CreateStreamOnHGlobal(nullptr,TRUE,&stream);
+        if(FAILED(hr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return; }
+        hr=g_webview->CapturePreview(
+            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+            stream.Get(),
+            Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+                [stream](HRESULT captureResult)->HRESULT {
+                    g_capturePending=false;
+                    if(FAILED(captureResult)) { Status(L"Не удалось получить изображение страницы."); return captureResult; }
+                    LARGE_INTEGER zero{}; stream->Seek(zero,STREAM_SEEK_SET,nullptr);
+                    Bitmap bmp(stream.Get());
+                    if(bmp.GetLastStatus()!=Ok) { Status(L"Не удалось прочитать изображение страницы."); return S_OK; }
+                    std::wstring text=RecognizeTwoPass(bmp);
+                    if(!text.empty()) { Speak(text); Status(L"Распознан текст только внутри встроенной страницы."); }
+                    else Status(L"Текст комикса не обнаружен в видимой области.");
+                    return S_OK;
+                }).Get());
+        if(FAILED(hr)) { g_capturePending=false; Status(L"Ошибка захвата встроенной страницы."); }
+    } catch(...) {
+        g_capturePending=false;
+        Status(L"Ошибка OCR. Проверьте языковой пакет распознавания Windows.");
+    }
 }
 void Layout() {
     RECT r{}; GetClientRect(g_hwnd,&r);
@@ -240,7 +257,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         case ID_PREV: if(g_page>0){--g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();} break;
         case ID_NEXT: if(g_page+1<g_pages.size()){++g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();} break;
         } return 0;
-    case WM_TIMER: if(g_showBrowser&&!g_isPaused) ReadCurrent(); return 0;
+    case WM_TIMER: if(g_showBrowser&&!g_isPaused&&!IsIconic(h)&&GetForegroundWindow()==h) ReadCurrent(); return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC dc=BeginPaint(h,&ps); RECT r{}; GetClientRect(h,&r);
         if(!g_showBrowser&&!g_pages.empty()) {
