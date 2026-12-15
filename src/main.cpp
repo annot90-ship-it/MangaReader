@@ -13,8 +13,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cwctype>
 #include <iostream>
-#include <set>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,6 +31,11 @@ namespace
 {
     HHOOK g_mouseHook = nullptr;
     std::atomic<unsigned long long> g_scrollCounter{ 0 };
+    std::atomic<bool> g_paused{ false };
+    std::atomic<bool> g_stopWorker{ false };
+    std::mutex g_resultMutex;
+    std::wstring g_pendingSpeech;
+    std::wstring g_workerError;
 
     LRESULT CALLBACK MouseHookProc(int code, WPARAM message, LPARAM data)
     {
@@ -70,12 +76,9 @@ namespace
         return pixels;
     }
 
-    std::wstring RecognizeText(const std::vector<std::uint8_t>& pixels, UINT width, UINT height)
+    std::wstring RecognizeText(const std::vector<std::uint8_t>& pixels, UINT width, UINT height,
+        const OcrEngine& engine)
     {
-        auto engine = OcrEngine::TryCreateFromUserProfileLanguages();
-        if (!engine)
-            throw hresult_error(E_FAIL, L"Windows OCR engine is unavailable. Install a supported OCR language in Windows.");
-
         DataWriter writer;
         writer.WriteBytes(array_view<std::uint8_t const>(pixels));
         auto buffer = writer.DetachBuffer();
@@ -88,14 +91,77 @@ namespace
         for (const auto& line : result.Lines())
         {
             const std::wstring lineText = line.Text().c_str();
-            if (!lineText.empty())
-            {
-                if (!text.empty())
-                    text += L"\n";
-                text += lineText;
-            }
+            const auto bounds = line.BoundingRect();
+            if (lineText.size() < 3 || bounds.Height < 8.0f || bounds.Width < 10.0f)
+                continue;
+
+            std::size_t letters = 0;
+            for (wchar_t ch : lineText)
+                if (std::iswalpha(ch))
+                    ++letters;
+
+            if (letters < 2 || letters * 2 < lineText.size())
+                continue;
+
+            if (!text.empty())
+                text += L"\n";
+            text += lineText;
         }
         return text;
+    }
+
+    void OcrWorker()
+    {
+        try
+        {
+            winrt::init_apartment(apartment_type::multi_threaded);
+            auto engine = OcrEngine::TryCreateFromUserProfileLanguages();
+            if (!engine)
+                throw hresult_error(E_FAIL, L"Windows OCR engine is unavailable. Install a supported OCR language in Windows.");
+
+            auto processedScroll = g_scrollCounter.load();
+            while (!g_stopWorker.load())
+            {
+                if (g_paused.load())
+                {
+                    processedScroll = g_scrollCounter.load();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+                    continue;
+                }
+
+                const auto currentScroll = g_scrollCounter.load();
+                if (currentScroll == processedScroll)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    continue;
+                }
+
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                processedScroll = g_scrollCounter.load();
+                if (g_paused.load() || g_stopWorker.load())
+                    continue;
+
+                UINT width = 0, height = 0;
+                const auto pixels = CaptureScreen(width, height);
+                const auto recognized = RecognizeText(pixels, width, height, engine);
+                if (!recognized.empty())
+                {
+                    std::lock_guard<std::mutex> lock(g_resultMutex);
+                    g_pendingSpeech = recognized;
+                }
+            }
+            winrt::uninit_apartment();
+        }
+        catch (const hresult_error& error)
+        {
+            std::lock_guard<std::mutex> lock(g_resultMutex);
+            g_workerError = error.message().c_str();
+        }
+        catch (...)
+        {
+            std::lock_guard<std::mutex> lock(g_resultMutex);
+            g_workerError = L"Unknown OCR worker error.";
+        }
     }
 
     class Speech
@@ -144,8 +210,7 @@ int wmain()
         std::wcout << L"MangaReader is running.\n"
             << L"Scroll the comic manually. F6: pause, F7: resume, Esc: exit.\n";
 
-        unsigned long long lastScroll = g_scrollCounter.load();
-        std::set<std::wstring> spokenLines;
+        std::thread ocrThread(OcrWorker);
         bool paused = false;
 
         while (!(GetAsyncKeyState(VK_ESCAPE) & 0x8000))
@@ -160,37 +225,37 @@ int wmain()
             if (GetAsyncKeyState(VK_F6) & 1)
             {
                 paused = true;
+                g_paused = true;
                 speech.Stop();
+                std::lock_guard<std::mutex> lock(g_resultMutex);
+                g_pendingSpeech.clear();
             }
             if (GetAsyncKeyState(VK_F7) & 1)
-                paused = false;
-
-            const auto currentScroll = g_scrollCounter.load();
-            if (!paused && currentScroll != lastScroll)
             {
-                lastScroll = currentScroll;
-                std::this_thread::sleep_for(std::chrono::milliseconds(250));
-
-                UINT width = 0, height = 0;
-                const auto pixels = CaptureScreen(width, height);
-                const auto recognized = RecognizeText(pixels, width, height);
-
-                std::size_t start = 0;
-                while (start < recognized.size())
-                {
-                    const auto end = recognized.find(L'\n', start);
-                    const auto line = recognized.substr(start,
-                        end == std::wstring::npos ? std::wstring::npos : end - start);
-                    if (!line.empty() && spokenLines.insert(line).second)
-                        speech.Speak(line);
-                    if (end == std::wstring::npos)
-                        break;
-                    start = end + 1;
-                }
+                paused = false;
+                g_paused = false;
             }
 
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            std::wstring textToSpeak;
+            std::wstring workerError;
+            {
+                std::lock_guard<std::mutex> lock(g_resultMutex);
+                if (!paused)
+                    textToSpeak.swap(g_pendingSpeech);
+                workerError.swap(g_workerError);
+            }
+
+            if (!workerError.empty())
+                std::wcerr << L"MangaReader OCR error: " << workerError << L"\n";
+            if (!textToSpeak.empty() && !paused)
+                speech.Speak(textToSpeak);
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
+
+        g_stopWorker = true;
+        if (ocrThread.joinable())
+            ocrThread.join();
 
         speech.Stop();
         UnhookWindowsHookEx(g_mouseHook);
