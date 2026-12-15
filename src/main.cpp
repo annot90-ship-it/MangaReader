@@ -3,6 +3,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <sapi.h>
+#include <sphelper.h>
 #include <wrl.h>
 #include <WebView2.h>
 #include <winrt/base.h>
@@ -385,14 +386,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     winrt::init_apartment(apartment_type::single_threaded);
     CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_ALL,IID_PPV_ARGS(&g_voice));
     if(g_voice) {
-        ISpObjectTokenEnumerator* voices=nullptr;
-        if(SUCCEEDED(g_voice->GetVoices(L"Language=419",nullptr,&voices))&&voices) {
-            ISpObjectToken* russianVoice=nullptr; ULONG fetched=0;
-            if(voices->Next(1,&russianVoice,&fetched)==S_OK&&russianVoice) {
-                g_voice->SetVoice(russianVoice);
-                russianVoice->Release();
-            }
-            voices->Release();
+        ISpObjectToken* russianVoice=nullptr;
+        if(SUCCEEDED(SpFindBestToken(SPCAT_VOICES,L"Language=419",nullptr,&russianVoice))&&russianVoice) {
+            g_voice->SetVoice(russianVoice);
+            russianVoice->Release();
         }
     }
     Language russianLanguage(L"ru-RU");
