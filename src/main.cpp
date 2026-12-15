@@ -40,6 +40,8 @@ std::vector<fs::path> g_pages;
 std::size_t g_page=0;
 fs::path g_libraryRoot;
 bool g_isPaused=false, g_showBrowser=true, g_capturePending=false;
+HBRUSH g_darkBrush{}, g_panelBrush{};
+HFONT g_uiFont{};
 std::wstring g_lastText;
 ComPtr<ISpVoice> g_voice;
 OcrEngine g_ocr{nullptr};
@@ -56,6 +58,10 @@ std::wstring SafeName(std::wstring s) {
     return s.empty()?L"Без названия":s;
 }
 void Status(const std::wstring& s) { if(g_status) SetWindowTextW(g_status,s.c_str()); }
+void ApplyUiFont(HWND parent) {
+    g_uiFont=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
+    for(HWND child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) SendMessageW(child,WM_SETFONT,(WPARAM)g_uiFont,TRUE);
+}
 void Speak(const std::wstring& s) {
     if(g_isPaused || s.empty() || s==g_lastText) return;
     g_lastText=s;
@@ -242,8 +248,14 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         CreateWindowW(L"BUTTON",L"Назад",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_PREV,nullptr,nullptr);
         CreateWindowW(L"BUTTON",L"Далее",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_NEXT,nullptr,nullptr);
         g_status=CreateWindowW(L"STATIC",L"Готово к чтению",WS_CHILD|WS_VISIBLE,0,0,0,0,h,nullptr,nullptr,nullptr);
+        g_darkBrush=CreateSolidBrush(RGB(19,22,29)); g_panelBrush=CreateSolidBrush(RGB(31,36,46));
+        ApplyUiFont(h);
         InitBrowser(); SetTimer(h,1,2500,nullptr); return 0;
     case WM_SIZE: Layout(); return 0;
+    case WM_ERASEBKGND: { RECT r{}; GetClientRect(h,&r); FillRect((HDC)w,&r,g_darkBrush); return 1; }
+    case WM_CTLCOLORSTATIC: { HDC dc=(HDC)w; SetTextColor(dc,RGB(224,229,238)); SetBkColor(dc,RGB(19,22,29)); return (LRESULT)g_darkBrush; }
+    case WM_CTLCOLOREDIT: { HDC dc=(HDC)w; SetTextColor(dc,RGB(242,244,248)); SetBkColor(dc,RGB(31,36,46)); return (LRESULT)g_panelBrush; }
+    case WM_CTLCOLORBTN: { HDC dc=(HDC)w; SetTextColor(dc,RGB(242,244,248)); SetBkColor(dc,RGB(45,53,67)); return (LRESULT)g_panelBrush; }
     case WM_COMMAND:
         switch(LOWORD(w)) {
         case ID_GO: Navigate(); break;
@@ -272,7 +284,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         }
         EndPaint(h,&ps); return 0;
     }
-    case WM_DESTROY: KillTimer(h,1); if(g_controller) g_controller->Close(); PostQuitMessage(0); return 0;
+    case WM_DESTROY: KillTimer(h,1); if(g_controller) g_controller->Close(); if(g_uiFont) DeleteObject(g_uiFont); if(g_darkBrush) DeleteObject(g_darkBrush); if(g_panelBrush) DeleteObject(g_panelBrush); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h,m,w,l);
 }
@@ -287,8 +299,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     WNDCLASSW wc{}; wc.lpfnWndProc=WndProc; wc.hInstance=instance;
     wc.lpszClassName=L"MangaReaderWindow"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1); RegisterClassW(&wc);
-    HWND window=CreateWindowW(wc.lpszClassName,L"Читалка манхвы",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
-        CW_USEDEFAULT,CW_USEDEFAULT,1200,800,nullptr,nullptr,instance,nullptr);
+    HWND window=CreateWindowW(wc.lpszClassName,L"MangaReader — библиотека манхвы",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
+        CW_USEDEFAULT,CW_USEDEFAULT,1280,820,nullptr,nullptr,instance,nullptr);
     if(!window) return 1;
     ShowWindow(window,show); UpdateWindow(window);
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
