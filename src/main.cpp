@@ -65,6 +65,8 @@ std::thread g_audioWorker;
 std::atomic<bool> g_audioStopping{false};
 std::atomic<int> g_voiceMode{0};
 HWND g_voiceSelector{};
+HANDLE g_piperInput{}, g_piperOutput{};
+PROCESS_INFORMATION g_piperProcess{};
 ComPtr<IStream> g_currentFrame;
 std::wstring NormalizePhrase(const std::wstring& value) {
     std::wstring out; bool pendingSpace=false;
@@ -120,12 +122,8 @@ fs::path VoiceModel(const std::wstring& text) {
     const bool female=g_voiceMode==1 || (g_voiceMode==0 && FemaleText(text) && !MaleText(text));
     return TtsRoot()/L"voices"/(female?L"ru_RU-irina-medium.onnx":L"ru_RU-ruslan-medium.onnx");
 }
-bool SynthesizeAndPlay(const std::wstring& text) {
-    const fs::path root=TtsRoot(), python=root/L"python"/L"python.exe";
-    const fs::path model=VoiceModel(text), config=model.wstring()+L".json";
-    if(!fs::exists(python)||!fs::exists(model)||!fs::exists(config)) {
-        Status(L"Не найдены файлы Piper TTS или русские модели голосов."); return false;
-    }
+bool StartPiperProcess() {
+    if(g_piperProcess.hProcess && WaitForSingleObject(g_piperProcess.hProcess,0)==WAIT_TIMEOUT) return true;
     SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
     HANDLE outRead{},outWrite{},inRead{},inWrite{};
     if(!CreatePipe(&outRead,&outWrite,&sa,0)) return false;
@@ -136,23 +134,66 @@ bool SynthesizeAndPlay(const std::wstring& text) {
     HANDLE nullHandle=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     STARTUPINFOW si{}; si.cb=sizeof(si); si.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;
     si.wShowWindow=SW_HIDE; si.hStdInput=inRead; si.hStdOutput=outWrite; si.hStdError=nullHandle;
-    std::wstring command=L"\""+python.wstring()+L"\" -X utf8 -m piper_tts --model \""+model.wstring()+L"\" --config \""+config.wstring()+L"\" --output_file -";
+    const fs::path root=TtsRoot(), python=root/L"python"/L"python.exe", script=root/L"piper_worker.py";
+    if(!fs::exists(python)||!fs::exists(script)) {
+        CloseHandle(outRead); CloseHandle(outWrite); CloseHandle(inRead); CloseHandle(inWrite); CloseHandle(nullHandle);
+        Status(L"Не найдены файлы офлайн Piper TTS."); return false;
+    }
+    std::wstring command=L"\""+python.wstring()+L"\" -X utf8 \""+script.wstring()+L"\"";
     PROCESS_INFORMATION pi{};
     BOOL ok=CreateProcessW(python.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,root.c_str(),&si,&pi);
     CloseHandle(outWrite); CloseHandle(inRead); CloseHandle(nullHandle);
     if(!ok) { CloseHandle(outRead); CloseHandle(inWrite); return false; }
-    int utf8Size=WideCharToMultiByte(CP_UTF8,0,text.c_str(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
-    std::string utf8(static_cast<size_t>((std::max)(0,utf8Size)),'\0');
-    if(utf8Size>0) WideCharToMultiByte(CP_UTF8,0,text.c_str(),static_cast<int>(text.size()),utf8.data(),utf8Size,nullptr,nullptr);
-    DWORD written=0;
-    if(!utf8.empty()) WriteFile(inWrite,utf8.data(),static_cast<DWORD>(utf8.size()),&written,nullptr);
-    const char nl='\n'; WriteFile(inWrite,&nl,1,&written,nullptr); CloseHandle(inWrite);
-    std::vector<uint8_t> wav; uint8_t buffer[32768]; DWORD count=0;
-    while(ReadFile(outRead,buffer,sizeof(buffer),&count,nullptr)&&count) wav.insert(wav.end(),buffer,buffer+count);
-    CloseHandle(outRead); WaitForSingleObject(pi.hProcess,INFINITE);
-    DWORD exitCode=1; GetExitCodeProcess(pi.hProcess,&exitCode);
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    if(exitCode!=0||wav.size()<44) { Status(L"Ошибка синтеза речи Piper TTS."); return false; }
+    g_piperInput=inWrite; g_piperOutput=outRead; g_piperProcess=pi;
+    return true;
+}
+bool WritePipeAll(HANDLE pipe,const void* data,DWORD size) {
+    const auto* bytes=static_cast<const uint8_t*>(data);
+    while(size) {
+        DWORD written=0;
+        if(!WriteFile(pipe,bytes,size,&written,nullptr)||written==0) return false;
+        bytes+=written; size-=written;
+    }
+    return true;
+}
+bool ReadPipeAll(HANDLE pipe,void* data,DWORD size) {
+    auto* bytes=static_cast<uint8_t*>(data);
+    while(size) {
+        DWORD received=0;
+        if(!ReadFile(pipe,bytes,size,&received,nullptr)||received==0) return false;
+        bytes+=received; size-=received;
+    }
+    return true;
+}
+void StopPiperProcess() {
+    if(g_piperInput) { CloseHandle(g_piperInput); g_piperInput=nullptr; }
+    if(g_piperProcess.hProcess) {
+        if(WaitForSingleObject(g_piperProcess.hProcess,3000)==WAIT_TIMEOUT) TerminateProcess(g_piperProcess.hProcess,1);
+        WaitForSingleObject(g_piperProcess.hProcess,1000);
+        CloseHandle(g_piperProcess.hProcess); g_piperProcess.hProcess=nullptr;
+    }
+    if(g_piperProcess.hThread) { CloseHandle(g_piperProcess.hThread); g_piperProcess.hThread=nullptr; }
+    if(g_piperOutput) { CloseHandle(g_piperOutput); g_piperOutput=nullptr; }
+}
+bool SynthesizeAndPlay(const std::wstring& text) {
+    if(!StartPiperProcess()) return false;
+    const bool female=VoiceModel(text).filename().wstring().find(L"irina")!=std::wstring::npos;
+    const int utf8Size=WideCharToMultiByte(CP_UTF8,0,text.c_str(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
+    if(utf8Size<=0) return false;
+    std::string utf8(static_cast<size_t>(utf8Size),'\0');
+    WideCharToMultiByte(CP_UTF8,0,text.c_str(),static_cast<int>(text.size()),utf8.data(),utf8Size,nullptr,nullptr);
+    std::string request=(female?"F\t":"M\t")+utf8+"\n";
+    if(!WritePipeAll(g_piperInput,request.data(),static_cast<DWORD>(request.size()))) {
+        StopPiperProcess(); return false;
+    }
+    uint32_t wavSize=0;
+    if(!ReadPipeAll(g_piperOutput,&wavSize,sizeof(wavSize))||wavSize<44||wavSize>64u*1024u*1024u) {
+        Status(L"Ошибка получения аудио от Piper TTS."); StopPiperProcess(); return false;
+    }
+    std::vector<uint8_t> wav(wavSize);
+    if(!ReadPipeAll(g_piperOutput,wav.data(),wavSize)) {
+        Status(L"Не удалось получить аудиобуфер Piper TTS."); StopPiperProcess(); return false;
+    }
     return PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()),nullptr,SND_MEMORY|SND_SYNC|SND_NODEFAULT)!=FALSE;
 }
 void AudioWorker() {
@@ -161,11 +202,12 @@ void AudioWorker() {
         {
             std::unique_lock<std::mutex> lock(g_audioMutex);
             g_audioReady.wait(lock,[]{return g_audioStopping.load()||!g_audioQueue.empty();});
-            if(g_audioStopping.load()&&g_audioQueue.empty()) return;
+            if(g_audioStopping.load()&&g_audioQueue.empty()) break;
             text=std::move(g_audioQueue.front()); g_audioQueue.pop_front();
         }
         if(!g_isPaused) SynthesizeAndPlay(text);
     }
+    StopPiperProcess();
 }
 bool Speak(const std::wstring& text) {
     if(g_isPaused||text.empty()||AlreadySpoken(text)) return false;
