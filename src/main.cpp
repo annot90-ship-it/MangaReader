@@ -4,6 +4,7 @@
 #include <wrl.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Media.Ocr.h>
 #include <winrt/Windows.Storage.Streams.h>
@@ -86,7 +87,7 @@ namespace
         std::wstring text;
         for (const auto& line : result.Lines())
         {
-            const auto lineText = line.Text();
+            const std::wstring lineText = line.Text().c_str();
             if (!lineText.empty())
             {
                 if (!text.empty())
