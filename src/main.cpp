@@ -319,7 +319,7 @@ void ReadCurrent() {
                 Callback<ICoreWebView2CapturePreviewCompletedHandler>(
                   [regions,viewportW,viewportH](HRESULT result)->HRESULT {
                     if(FAILED(result)) { g_capturePending=false; Status(L"Не удалось получить изображение страницы."); return S_OK; }
-                    LARGE_INTEGER zero{}; g_currentFrame->Seek(zero,STREAM_SEEK_SET,nullptr);
+                    LARGE_INTEGER zero{}; if(FAILED(g_currentFrame->Seek(zero,STREAM_SEEK_SET,nullptr))) { g_capturePending=false; Status(L"Не удалось прочитать буфер снимка страницы."); return S_OK; }
                     Bitmap page(g_currentFrame.Get());
                     if(page.GetLastStatus()!=Ok) { g_capturePending=false; Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
                     std::wstring combined;
@@ -464,7 +464,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
             break;
         case ID_NEXT:
             if(!g_showBrowser&&g_page+1<g_pages.size()){++g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();ReadCurrent();}
-            else if(g_showBrowser&&g_webview&&!g_capturePending){g_capturePending=true;g_webview->ExecuteScript(L"window.scrollBy({top:Math.max(400,innerHeight*0.8),behavior:'instant'});",Callback<ICoreWebView2ExecuteScriptCompletedHandler>([](HRESULT result,LPCWSTR)->HRESULT{if(FAILED(result)){g_capturePending=false;Status(L"Не удалось прокрутить страницу.");return S_OK;}g_capturePending=false;ReadCurrent();return S_OK;}).Get());}
+            else if(g_showBrowser&&g_webview&&!g_capturePending){g_capturePending=true;g_webview->ExecuteScript(L"window.scrollBy(0,innerHeight*0.8);",Callback<ICoreWebView2ExecuteScriptCompletedHandler>([](HRESULT result,LPCWSTR)->HRESULT{if(FAILED(result)){g_capturePending=false;Status(L"Не удалось прокрутить страницу.");return S_OK;}g_capturePending=false;ReadCurrent();return S_OK;}).Get());}
             break;
         } return 0;
     case WM_TIMER: if(g_showBrowser&&!g_isPaused&&!IsIconic(h)&&GetForegroundWindow()==h) ReadCurrent(); return 0;
