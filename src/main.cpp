@@ -313,15 +313,15 @@ void ReadCurrent() {
               if(regions.empty()) { g_capturePending=false; Status(L"На видимой области сайта не найдены изображения, canvas или SVG."); return S_OK; }
               if(!g_currentFrame) { HRESULT createHr=CreateStreamOnHGlobal(nullptr,TRUE,&g_currentFrame); if(FAILED(createHr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return S_OK; } }
               LARGE_INTEGER frameStart{}; ULARGE_INTEGER frameSize{}; frameSize.QuadPart=0;
-              g_currentFrame->SetSize(frameSize); g_currentFrame->Seek(frameStart,STREAM_SEEK_SET,nullptr);
+              if(FAILED(g_currentFrame->SetSize(frameSize))||FAILED(g_currentFrame->Seek(frameStart,STREAM_SEEK_SET,nullptr))) { g_capturePending=false; Status(L"Не удалось очистить буфер снимка страницы."); return S_OK; }
               HRESULT captureHr=g_webview->CapturePreview(
                 COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,g_currentFrame.Get(),
                 Callback<ICoreWebView2CapturePreviewCompletedHandler>(
                   [regions,viewportW,viewportH](HRESULT result)->HRESULT {
-                    if(FAILED(result)) { Status(L"Не удалось получить изображение страницы."); return S_OK; }
+                    if(FAILED(result)) { g_capturePending=false; Status(L"Не удалось получить изображение страницы."); return S_OK; }
                     LARGE_INTEGER zero{}; g_currentFrame->Seek(zero,STREAM_SEEK_SET,nullptr);
                     Bitmap page(g_currentFrame.Get());
-                    if(page.GetLastStatus()!=Ok) { Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
+                    if(page.GetLastStatus()!=Ok) { g_capturePending=false; Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
                     std::wstring combined;
                     const double scaleX=viewportW>0?static_cast<double>(page.GetWidth())/viewportW:1.0;
                     const double scaleY=viewportH>0?static_cast<double>(page.GetHeight())/viewportH:1.0;
@@ -464,7 +464,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
             break;
         case ID_NEXT:
             if(!g_showBrowser&&g_page+1<g_pages.size()){++g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();ReadCurrent();}
-            else if(g_showBrowser&&g_webview&&!g_capturePending){g_capturePending=true;g_webview->ExecuteScript(L"window.scrollBy({top:Math.max(400,innerHeight*0.8),behavior:'smooth'});",Callback<ICoreWebView2ExecuteScriptCompletedHandler>([](HRESULT,LPCWSTR)->HRESULT{g_capturePending=false;ReadCurrent();return S_OK;}).Get());}
+            else if(g_showBrowser&&g_webview&&!g_capturePending){g_capturePending=true;g_webview->ExecuteScript(L"window.scrollBy({top:Math.max(400,innerHeight*0.8),behavior:'instant'});",Callback<ICoreWebView2ExecuteScriptCompletedHandler>([](HRESULT result,LPCWSTR)->HRESULT{if(FAILED(result)){g_capturePending=false;Status(L"Не удалось прокрутить страницу.");return S_OK;}g_capturePending=false;ReadCurrent();return S_OK;}).Get());}
             break;
         } return 0;
     case WM_TIMER: if(g_showBrowser&&!g_isPaused&&!IsIconic(h)&&GetForegroundWindow()==h) ReadCurrent(); return 0;
