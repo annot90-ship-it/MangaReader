@@ -217,43 +217,56 @@ void ReadCurrent() {
         // Получаем координаты только крупных видимых изображений манхвы.
         // Заголовки, меню и прочие HTML-элементы сайта в OCR не передаются.
         const wchar_t* script =
-          L"(()=>{const d=window.devicePixelRatio||1;return [...document.images].map(i=>{"
-          L"const r=i.getBoundingClientRect();return {x:Math.round(r.left*d),y:Math.round(r.top*d),"
-          L"w:Math.round(r.width*d),h:Math.round(r.height*d)};"
-          L"}).filter(r=>r.w>=220&&r.h>=180&&r.x<innerWidth*d&&r.y<innerHeight*d&&"
-          L"r.x+r.w>0&&r.y+r.h>0);})()";
+          L"(()=>{const vw=innerWidth,vh=innerHeight,items=[];const seen=new Set();"
+          L"const add=(el,r)=>{if(!r||r.width<90||r.height<65||r.right<=0||r.bottom<=0||r.left>=vw||r.top>=vh)return;"
+          L"const key=[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)].join(':');"
+          L"if(seen.has(key))return;seen.add(key);items.push({x:Math.max(0,Math.round(r.left)),y:Math.max(0,Math.round(r.top)),"
+          L"w:Math.min(vw,Math.round(r.right))-Math.max(0,Math.round(r.left)),h:Math.min(vh,Math.round(r.bottom))-Math.max(0,Math.round(r.top))});};"
+          L"for(const e of document.querySelectorAll('img,canvas,svg,video,[style*=background]')){"
+          L"const r=e.getBoundingClientRect(),cs=getComputedStyle(e);if(e.tagName==='IMG'&&(!e.complete||e.naturalWidth<80))continue;"
+          L"if(e.tagName==='CANVAS'&&(e.width<80||e.height<60))continue;"
+          L"if(e.tagName==='SVG'&&r.width<90)continue;"
+          L"if(cs.display==='none'||cs.visibility==='hidden'||Number(cs.opacity)===0)continue;add(e,r);}"
+          L"return {vw,vh,items};})()";
         HRESULT hr=g_webview->ExecuteScript(script,
           Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
             [](HRESULT scriptResult,LPCWSTR json)->HRESULT {
               if(FAILED(scriptResult)||!json) { g_capturePending=false; Status(L"Не удалось определить изображения комикса."); return S_OK; }
               std::vector<Rect> regions;
+              int viewportW=0,viewportH=0;
               try {
                 const std::wstring data(json);
-                const std::wregex pattern(LR"REGEX(\{"x":(-?\d+),"y":(-?\d+),"w":(\d+),"h":(\d+)\})REGEX");
+                std::wsmatch m;
+                if(std::regex_search(data,m,std::wregex(LR"REGEX("vw":(\d+),"vh":(\d+))REGEX"))) {
+                  viewportW=std::stoi(m[1]); viewportH=std::stoi(m[2]);
+                }
+                const std::wregex pattern(LR"REGEX(\{"x":(\d+),"y":(\d+),"w":(\d+),"h":(\d+)\})REGEX");
                 for(std::wsregex_iterator it(data.begin(),data.end(),pattern),last;it!=last;++it) {
                   int x=std::stoi((*it)[1]), y=std::stoi((*it)[2]);
                   int w=std::stoi((*it)[3]), h=std::stoi((*it)[4]);
-                  if(w>=220&&h>=180) regions.emplace_back(x,y,w,h);
+                  if(w>=90&&h>=65) regions.emplace_back(x,y,w,h);
                 }
               } catch(...) {}
-              if(regions.empty()) { g_capturePending=false; Status(L"На экране не найдено крупных изображений манхвы."); return S_OK; }
+              if(regions.empty()) { g_capturePending=false; Status(L"На видимой области сайта не найдены изображения, canvas или SVG."); return S_OK; }
               ComPtr<IStream> stream;
               HRESULT createHr=CreateStreamOnHGlobal(nullptr,TRUE,&stream);
               if(FAILED(createHr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return S_OK; }
               HRESULT captureHr=g_webview->CapturePreview(
                 COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,stream.Get(),
                 Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-                  [stream,regions](HRESULT result)->HRESULT {
+                  [stream,regions,viewportW,viewportH](HRESULT result)->HRESULT {
                     g_capturePending=false;
                     if(FAILED(result)) { Status(L"Не удалось получить изображение страницы."); return S_OK; }
                     LARGE_INTEGER zero{}; stream->Seek(zero,STREAM_SEEK_SET,nullptr);
                     Bitmap page(stream.Get());
                     if(page.GetLastStatus()!=Ok) { Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
                     std::wstring combined;
+                    const double scaleX=viewportW>0?static_cast<double>(page.GetWidth())/viewportW:1.0;
+                    const double scaleY=viewportH>0?static_cast<double>(page.GetHeight())/viewportH:1.0;
                     for(const auto& r:regions) {
-                      int x=(std::max)(0,r.X), y=(std::max)(0,r.Y);
-                      int right=(std::min)(static_cast<int>(page.GetWidth()),r.X+r.Width);
-                      int bottom=(std::min)(static_cast<int>(page.GetHeight()),r.Y+r.Height);
+                      int x=(std::max)(0,static_cast<int>(r.X*scaleX)), y=(std::max)(0,static_cast<int>(r.Y*scaleY));
+                      int right=(std::min)(static_cast<int>(page.GetWidth()),static_cast<int>((r.X+r.Width)*scaleX));
+                      int bottom=(std::min)(static_cast<int>(page.GetHeight()),static_cast<int>((r.Y+r.Height)*scaleY));
                       if(right<=x||bottom<=y) continue;
                       Rect clipped(x,y,right-x,bottom-y);
                       std::unique_ptr<Bitmap> crop(page.Clone(clipped,PixelFormat32bppARGB));
