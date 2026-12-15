@@ -15,4 +15,4 @@ target_compile_definitions(MangaReader PRIVATE UNICODE _UNICODE NOMINMAX _SILENC
 if(MSVC)
   target_compile_options(MangaReader PRIVATE /utf-8)
 endif()
-target_link_libraries(MangaReader PRIVATE sapi ole32 user32 gdi32 gdiplus comdlg32 shell32 windowsapp "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
+target_link_libraries(MangaReader PRIVATE ole32 user32 gdi32 gdiplus comdlg32 shell32 windowsapp winmm "${WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib")
