@@ -67,7 +67,11 @@ std::wstring NormalizePhrase(const std::wstring& value) {
 bool AlreadySpoken(const std::wstring& phrase) {
     const auto key=NormalizePhrase(phrase);
     if(key.empty()) return true;
-    if(std::find(g_spokenHistory.begin(),g_spokenHistory.end(),key)!=g_spokenHistory.end()) return true;
+    for(const auto& spoken:g_spokenHistory) {
+        if(key==spoken) return true;
+        if(key.size()>=8 && spoken.size()>=8 &&
+           (key.find(spoken)!=std::wstring::npos || spoken.find(key)!=std::wstring::npos)) return true;
+    }
     g_spokenHistory.push_back(key);
     if(g_spokenHistory.size()>15) g_spokenHistory.pop_front();
     return false;
@@ -91,14 +95,84 @@ void ApplyUiFont(HWND parent) {
     g_uiFont=CreateFontW(-16,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");
     for(HWND child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) SendMessageW(child,WM_SETFONT,(WPARAM)g_uiFont,TRUE);
 }
-void Speak(const std::wstring& s) {
-    if(g_isPaused || s.empty() || AlreadySpoken(s)) return;
+bool Speak(const std::wstring& s) {
+    if(g_isPaused || s.empty() || AlreadySpoken(s)) return false;
     g_lastText=s;
     if(g_voice) {
         HRESULT hr=g_voice->Speak(s.c_str(),SPF_ASYNC|SPF_IS_NOT_XML,nullptr);
-        if(FAILED(hr)) Status(L"Системная озвучка Windows недоступна. Проверьте установленные голоса.");
-    } else Status(L"Не удалось запустить системную озвучку Windows.");
+        if(FAILED(hr)) { Status(L"Системная озвучка Windows недоступна. Проверьте установленные голоса."); return false; }
+        return true;
+    }
+    Status(L"Не удалось запустить системную озвучку Windows.");
+    return false;
 }
+std::wstring CleanOcrLine(std::wstring value) {
+    std::wstring clean;
+    for(wchar_t c:value) {
+        if(c==L'|'||c==L'_'||c==L'~'||c==L'*'||c==L'='||c==L'/'||c==L'\\'||c==L'^') continue;
+        clean.push_back(c);
+    }
+    std::wistringstream words(clean);
+    std::wstring word, out;
+    while(words>>word) {
+        if(word.size()==1 && iswalpha(word[0]) &&
+           word!=L"я"&&word!=L"Я"&&word!=L"и"&&word!=L"И"&&word!=L"а"&&word!=L"А"&&
+           word!=L"в"&&word!=L"В"&&word!=L"к"&&word!=L"К"&&word!=L"с"&&word!=L"С"&&
+           word!=L"о"&&word!=L"О"&&word!=L"у"&&word!=L"У") continue;
+        if(!out.empty()) out+=L" ";
+        out+=word;
+    }
+    return out;
+}
+std::wstring PrepareSpeechText(const std::wstring& raw) {
+    std::wistringstream input(raw);
+    std::wstring line, block, result;
+    auto flushBlock=[&]() {
+        while(!block.empty() && iswspace(block.back())) block.pop_back();
+        if(block.empty()) return;
+        for(size_t i=0;i<block.size();) {
+            if(block[i]==L' ' && i+1<block.size() &&
+               (block[i+1]==L'.'||block[i+1]==L','||block[i+1]==L'!'||block[i+1]==L'?'||block[i+1]==L':'||block[i+1]==L';')) {
+                block.erase(i,1); continue;
+            }
+            if((block[i]==L'.' && i+1<block.size() && block[i+1]==L'.') ||
+               (block[i]==L'!' && i+1<block.size() && block[i+1]==L'!')) {
+                block.erase(i,1); continue;
+            }
+            ++i;
+        }
+        if(!result.empty()) result+=L"\\n\\n";
+        result+=block;
+        block.clear();
+    };
+    while(std::getline(input,line)) {
+        if(line.empty()) { flushBlock(); continue; }
+        line=CleanOcrLine(line);
+        if(line.empty()) continue;
+        if(!block.empty()) {
+            while(!block.empty() && iswspace(block.back())) block.pop_back();
+            if(!block.empty() && block.back()==L'-') block.pop_back();
+            else block+=L" ";
+        }
+        block+=line;
+    }
+    flushBlock();
+    return result;
+}
+void SpeakRecognized(const std::wstring& raw) {
+    const std::wstring prepared=PrepareSpeechText(raw);
+    size_t start=0, spoken=0;
+    while(start<prepared.size()) {
+        size_t end=prepared.find(L"\\n\\n",start);
+        if(end==std::wstring::npos) end=prepared.size();
+        std::wstring block=prepared.substr(start,end-start);
+        if(!block.empty() && Speak(block)) ++spoken;
+        if(end==prepared.size()) break;
+        start=end+2;
+    }
+    Status(spoken?L"Озвучены новые текстовые блоки.":L"Новых реплик нет: повторы пропущены.");
+}
+
 std::wstring OcrBitmap(Bitmap& bmp) {
     if(!g_ocr) return L"";
     UINT w=bmp.GetWidth(), h=bmp.GetHeight();
@@ -115,13 +189,28 @@ std::wstring OcrBitmap(Bitmap& bmp) {
     auto sb=SoftwareBitmap::CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat::Bgra8,w,h,BitmapAlphaMode::Ignore);
     auto result=g_ocr.RecognizeAsync(sb).get();
     std::wstring out;
+    double previousBottom=-1, previousRight=-1, previousY=-1, previousHeight=0;
     for(auto const& line:result.Lines()) {
         std::wstring t=line.Text().c_str();
         size_t letters=0; for(wchar_t c:t) if(iswalpha(c)) ++letters;
         if(letters<2) continue;
-        if(!out.empty()) out+=L"\n";
+        const auto bounds=line.BoundingRect();
+        const double height=bounds.Height;
+        if(previousBottom>=0) {
+            const double verticalGap=bounds.Y-previousBottom;
+            const double horizontalGap=bounds.X-previousRight;
+            const double lineHeight=(std::max)(height,previousHeight);
+            const bool newBubble=verticalGap>(std::max)(12.0,lineHeight*1.45) ||
+                (bounds.Y-previousY<lineHeight*0.6 && horizontalGap>lineHeight*1.5);
+            out+=newBubble?L"\\n\\n":L"\\n";
+        }
         out+=t;
+        previousBottom=bounds.Y+bounds.Height;
+        previousRight=bounds.X+bounds.Width;
+        previousY=bounds.Y;
+        previousHeight=height;
     }
+    return out;
     return out;
 }
 std::wstring RecognizeTwoPass(Bitmap& source) {
@@ -148,7 +237,21 @@ std::wstring RecognizeTwoPass(Bitmap& source) {
     std::wstring second=OcrBitmap(enhanced);
     if(first.empty()) return second;
     if(second.empty()||second==first) return first;
-    return first+L"\n"+second;
+    std::wstring merged=first;
+    size_t start=0;
+    while(start<second.size()) {
+        size_t end=second.find(L"\\n\\n",start);
+        if(end==std::wstring::npos) end=second.size();
+        const std::wstring block=second.substr(start,end-start);
+        const std::wstring key=NormalizePhrase(block);
+        if(!key.empty() && NormalizePhrase(merged).find(key)==std::wstring::npos) {
+            if(!merged.empty()) merged+=L"\\n\\n";
+            merged+=block;
+        }
+        if(end==second.size()) break;
+        start=end+2;
+    }
+    return merged;
 }
 void SaveProgress() {
     if(g_pages.empty()||g_libraryRoot.empty()) return;
@@ -232,7 +335,7 @@ void ReadCurrent() {
             if(g_pages.empty()) return;
             Bitmap bmp(g_pages[g_page].c_str());
             std::wstring text=RecognizeTwoPass(bmp);
-            if(!text.empty()) { Speak(text); Status(L"Текст страницы распознан."); }
+            if(!text.empty()) SpeakRecognized(text);
             else Status(L"Текст на странице не обнаружен.");
             SaveProgress();
             return;
@@ -293,18 +396,8 @@ void ReadCurrent() {
                       Bitmap page(g_currentFrame.Get());
                       if(page.GetLastStatus()!=Ok) { g_capturePending=false; Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
                       const std::wstring combined=RecognizeTwoPass(page);
-                      if(!combined.empty()) {
-                        std::wistringstream lines(combined); std::wstring phrase; bool spoken=false;
-                        while(std::getline(lines,phrase)) {
-                          if(!phrase.empty()) {
-                            const auto key=NormalizePhrase(phrase);
-                            const bool isNew=!key.empty()&&std::find(g_spokenHistory.begin(),g_spokenHistory.end(),key)==g_spokenHistory.end();
-                            Speak(phrase);
-                            if(isNew) spoken=true;
-                          }
-                        }
-                        Status(spoken?L"Озвучены новые реплики.":L"Новых реплик нет: повторы пропущены.");
-                      } else Status(L"Текст на видимой области страницы не обнаружен.");
+                      if(!combined.empty()) SpeakRecognized(combined);
+                      else Status(L"Текст на видимой области страницы не обнаружен.");
                       g_capturePending=false;
                       return S_OK;
                     } catch(...) { g_capturePending=false; Status(L"Ошибка распознавания текста на снимке."); return S_OK; }
