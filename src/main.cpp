@@ -141,7 +141,7 @@ std::wstring PrepareSpeechText(const std::wstring& raw) {
             }
             ++i;
         }
-        if(!result.empty()) result+=L"\\n\\n";
+        if(!result.empty()) result+=L"\n\n";
         result+=block;
         block.clear();
     };
@@ -163,7 +163,7 @@ void SpeakRecognized(const std::wstring& raw) {
     const std::wstring prepared=PrepareSpeechText(raw);
     size_t start=0, spoken=0;
     while(start<prepared.size()) {
-        size_t end=prepared.find(L"\\n\\n",start);
+        size_t end=prepared.find(L"\n\n",start);
         if(end==std::wstring::npos) end=prepared.size();
         std::wstring block=prepared.substr(start,end-start);
         if(!block.empty() && Speak(block)) ++spoken;
@@ -202,7 +202,7 @@ std::wstring OcrBitmap(Bitmap& bmp) {
             const double lineHeight=(std::max)(height,previousHeight);
             const bool newBubble=verticalGap>(std::max)(12.0,lineHeight*1.45) ||
                 (bounds.Y-previousY<lineHeight*0.6 && horizontalGap>lineHeight*1.5);
-            out+=newBubble?L"\\n\\n":L"\\n";
+            out+=newBubble?L"\n\n":L"\n";
         }
         out+=t;
         previousBottom=bounds.Y+bounds.Height;
@@ -210,7 +210,6 @@ std::wstring OcrBitmap(Bitmap& bmp) {
         previousY=bounds.Y;
         previousHeight=height;
     }
-    return out;
     return out;
 }
 std::wstring RecognizeTwoPass(Bitmap& source) {
@@ -240,12 +239,12 @@ std::wstring RecognizeTwoPass(Bitmap& source) {
     std::wstring merged=first;
     size_t start=0;
     while(start<second.size()) {
-        size_t end=second.find(L"\\n\\n",start);
+        size_t end=second.find(L"\n\n",start);
         if(end==std::wstring::npos) end=second.size();
         const std::wstring block=second.substr(start,end-start);
         const std::wstring key=NormalizePhrase(block);
         if(!key.empty() && NormalizePhrase(merged).find(key)==std::wstring::npos) {
-            if(!merged.empty()) merged+=L"\\n\\n";
+            if(!merged.empty()) merged+=L"\n\n";
             merged+=block;
         }
         if(end==second.size()) break;
