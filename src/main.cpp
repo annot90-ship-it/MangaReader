@@ -32,6 +32,8 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr int ID_URL=101, ID_GO=102, ID_IMAGES=103, ID_LIBRARY=104, ID_READ=105, ID_PAUSE=106, ID_PREV=107, ID_NEXT=108, ID_TITLE=109;
+constexpr int SIDEBAR_W=224, TOP_H=118, FOOTER_H=62;
+bool g_isFullscreen=false; WINDOWPLACEMENT g_placement{sizeof(WINDOWPLACEMENT)}; DWORD g_savedStyle=0;
 HWND g_hwnd{}, g_url{}, g_title{}, g_status{};
 ComPtr<ICoreWebView2Controller> g_controller;
 ComPtr<ICoreWebView2> g_webview;
@@ -40,7 +42,7 @@ std::vector<fs::path> g_pages;
 std::size_t g_page=0;
 fs::path g_libraryRoot;
 bool g_isPaused=false, g_showBrowser=true, g_capturePending=false;
-HBRUSH g_darkBrush{}, g_panelBrush{};
+HBRUSH g_darkBrush{}, g_panelBrush{}, g_sidebarBrush{}, g_accentBrush{};
 HFONT g_uiFont{};
 std::wstring g_lastText;
 ComPtr<ISpVoice> g_voice;
@@ -175,7 +177,7 @@ void InitBrowser() {
           [](HRESULT result,ICoreWebView2Controller* controller)->HRESULT {
            if(FAILED(result)||!controller) return result;
            g_controller=controller; g_controller->get_CoreWebView2(&g_webview);
-           RECT rc{}; GetClientRect(g_hwnd,&rc); rc.top=82;
+           RECT rc{}; GetClientRect(g_hwnd,&rc); rc.left=SIDEBAR_W+12; rc.top=TOP_H; rc.right-=12; rc.bottom-=FOOTER_H;
            g_controller->put_Bounds(rc); g_controller->put_IsVisible(TRUE);
            return S_OK;
           }).Get());
@@ -222,17 +224,18 @@ void ReadCurrent() {
 }
 void Layout() {
     RECT r{}; GetClientRect(g_hwnd,&r);
-    MoveWindow(g_url,12,12,r.right-500,30,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_GO),r.right-480,12,70,30,TRUE);
-    MoveWindow(g_title,r.right-400,12,220,30,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_IMAGES),r.right-172,12,78,30,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_LIBRARY),r.right-90,12,78,30,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_READ),12,48,100,28,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_PAUSE),118,48,100,28,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_PREV),224,48,55,28,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_NEXT),285,48,55,28,TRUE);
-    MoveWindow(g_status,350,51,r.right-362,24,TRUE);
-    if(g_controller) { RECT b{0,82,r.right,r.bottom}; g_controller->put_Bounds(b); }
+    const int contentW=(std::max)(420L,r.right-SIDEBAR_W-40);
+    MoveWindow(g_url,SIDEBAR_W+24,24,(std::max)(220,contentW-520),38,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_GO),r.right-486,24,86,38,TRUE);
+    MoveWindow(g_title,r.right-390,24,210,38,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_IMAGES),r.right-170,24,76,38,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_LIBRARY),r.right-86,24,74,38,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_READ),SIDEBAR_W+24,72,108,34,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_PAUSE),SIDEBAR_W+140,72,108,34,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_PREV),SIDEBAR_W+258,72,68,34,TRUE);
+    MoveWindow(GetDlgItem(g_hwnd,ID_NEXT),SIDEBAR_W+334,72,68,34,TRUE);
+    MoveWindow(g_status,SIDEBAR_W+420,77,(std::max)(100,contentW-430),26,TRUE);
+    if(g_controller) { RECT b{SIDEBAR_W+12,TOP_H,r.right-12,r.bottom-FOOTER_H}; g_controller->put_Bounds(b); }
 }
 LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
     switch(m) {
@@ -248,12 +251,24 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         CreateWindowW(L"BUTTON",L"Назад",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_PREV,nullptr,nullptr);
         CreateWindowW(L"BUTTON",L"Далее",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_NEXT,nullptr,nullptr);
         g_status=CreateWindowW(L"STATIC",L"Готово к чтению",WS_CHILD|WS_VISIBLE,0,0,0,0,h,nullptr,nullptr,nullptr);
-        g_darkBrush=CreateSolidBrush(RGB(19,22,29)); g_panelBrush=CreateSolidBrush(RGB(31,36,46));
+        g_darkBrush=CreateSolidBrush(RGB(16,19,27)); g_panelBrush=CreateSolidBrush(RGB(31,38,51));
+        g_sidebarBrush=CreateSolidBrush(RGB(22,27,37)); g_accentBrush=CreateSolidBrush(RGB(111,86,214));
+        CreateWindowW(L"STATIC",L"MANGAREADER",WS_CHILD|WS_VISIBLE,22,22,180,34,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"ЧИТАЛЬНАЯ СТУДИЯ",WS_CHILD|WS_VISIBLE,22,54,180,22,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"РАЗДЕЛЫ",WS_CHILD|WS_VISIBLE,22,112,180,22,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"Библиотека манхвы",WS_CHILD|WS_VISIBLE,22,146,190,30,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"Онлайн-читалка",WS_CHILD|WS_VISIBLE,22,184,190,30,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"Локальные страницы",WS_CHILD|WS_VISIBLE,22,222,190,30,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"ОЗВУЧИВАНИЕ",WS_CHILD|WS_VISIBLE,22,286,180,22,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"Голос Windows · Русский",WS_CHILD|WS_VISIBLE,22,320,190,30,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"STATIC",L"Поддержка до Full HD",WS_CHILD|WS_VISIBLE,22,356,190,30,h,nullptr,nullptr,nullptr);
         ApplyUiFont(h);
         InitBrowser(); SetTimer(h,1,2500,nullptr); return 0;
     case WM_SIZE: Layout(); return 0;
-    case WM_ERASEBKGND: { RECT r{}; GetClientRect(h,&r); FillRect((HDC)w,&r,g_darkBrush); return 1; }
-    case WM_CTLCOLORSTATIC: { HDC dc=(HDC)w; SetTextColor(dc,RGB(224,229,238)); SetBkColor(dc,RGB(19,22,29)); return (LRESULT)g_darkBrush; }
+    case WM_GETMINMAXINFO: { auto* mm=(MINMAXINFO*)l; mm->ptMinTrackSize.x=1100; mm->ptMinTrackSize.y=700; return 0; }
+    case WM_KEYDOWN: if(w==VK_F11){ if(!g_isFullscreen){g_savedStyle=(DWORD)GetWindowLongPtrW(h,GWL_STYLE);GetWindowPlacement(h,&g_placement);SetWindowLongPtrW(h,GWL_STYLE,g_savedStyle&~WS_OVERLAPPEDWINDOW);MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&mi);SetWindowPos(h,HWND_TOP,mi.rcMonitor.left,mi.rcMonitor.top,mi.rcMonitor.right-mi.rcMonitor.left,mi.rcMonitor.bottom-mi.rcMonitor.top,SWP_FRAMECHANGED);g_isFullscreen=true;}else{SetWindowLongPtrW(h,GWL_STYLE,g_savedStyle);SetWindowPlacement(h,&g_placement);SetWindowPos(h,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED);g_isFullscreen=false;} return 0;} break;
+    case WM_ERASEBKGND: { HDC dc=(HDC)w; RECT r{}; GetClientRect(h,&r); FillRect(dc,&r,g_darkBrush); RECT side{0,0,SIDEBAR_W,r.bottom}; FillRect(dc,&side,g_sidebarBrush); RECT top{SIDEBAR_W,0,r.right,TOP_H}; FillRect(dc,&top,g_panelBrush); RECT bottom{SIDEBAR_W,r.bottom-FOOTER_H,r.right,r.bottom}; FillRect(dc,&bottom,g_panelBrush); return 1; }
+    case WM_CTLCOLORSTATIC: { HDC dc=(HDC)w; HWND child=(HWND)l; RECT cr{}; GetWindowRect(child,&cr); MapWindowPoints(nullptr,h,(POINT*)&cr,2); if(cr.right<=SIDEBAR_W){SetTextColor(dc,RGB(191,199,216));SetBkColor(dc,RGB(22,27,37));return (LRESULT)g_sidebarBrush;} SetTextColor(dc,RGB(224,229,238)); SetBkColor(dc,RGB(16,19,27)); return (LRESULT)g_darkBrush; }
     case WM_CTLCOLOREDIT: { HDC dc=(HDC)w; SetTextColor(dc,RGB(242,244,248)); SetBkColor(dc,RGB(31,36,46)); return (LRESULT)g_panelBrush; }
     case WM_CTLCOLORBTN: { HDC dc=(HDC)w; SetTextColor(dc,RGB(242,244,248)); SetBkColor(dc,RGB(45,53,67)); return (LRESULT)g_panelBrush; }
     case WM_COMMAND:
@@ -284,14 +299,14 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         }
         EndPaint(h,&ps); return 0;
     }
-    case WM_DESTROY: KillTimer(h,1); if(g_controller) g_controller->Close(); if(g_uiFont) DeleteObject(g_uiFont); if(g_darkBrush) DeleteObject(g_darkBrush); if(g_panelBrush) DeleteObject(g_panelBrush); PostQuitMessage(0); return 0;
+    case WM_DESTROY: KillTimer(h,1); if(g_controller) g_controller->Close(); if(g_uiFont) DeleteObject(g_uiFont); if(g_darkBrush) DeleteObject(g_darkBrush); if(g_panelBrush) DeleteObject(g_panelBrush); if(g_sidebarBrush) DeleteObject(g_sidebarBrush); if(g_accentBrush) DeleteObject(g_accentBrush); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h,m,w,l);
 }
 }
 
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
-    SetProcessDPIAware();
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     GdiplusStartupInput gd; GdiplusStartup(&g_gdiplus,&gd,nullptr);
     winrt::init_apartment(apartment_type::single_threaded);
     CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_ALL,IID_PPV_ARGS(&g_voice));
@@ -300,7 +315,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     wc.lpszClassName=L"MangaReaderWindow"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1); RegisterClassW(&wc);
     HWND window=CreateWindowW(wc.lpszClassName,L"MangaReader — библиотека манхвы",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
-        CW_USEDEFAULT,CW_USEDEFAULT,1280,820,nullptr,nullptr,instance,nullptr);
+        CW_USEDEFAULT,CW_USEDEFAULT,1600,960,nullptr,nullptr,instance,nullptr);
     if(!window) return 1;
     ShowWindow(window,show); UpdateWindow(window);
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
