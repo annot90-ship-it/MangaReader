@@ -179,6 +179,18 @@ void InitBrowser() {
           [](HRESULT result,ICoreWebView2Controller* controller)->HRESULT {
            if(FAILED(result)||!controller) return result;
            g_controller=controller; g_controller->get_CoreWebView2(&g_webview);
+           EventRegistrationToken titleToken{};
+           g_webview->add_DocumentTitleChanged(
+             Callback<ICoreWebView2DocumentTitleChangedEventHandler>(
+               [](ICoreWebView2* view,IUnknown*)->HRESULT {
+                 LPWSTR title=nullptr;
+                 if(SUCCEEDED(view->get_DocumentTitle(&title))&&title) {
+                   std::wstring value(title);
+                   CoTaskMemFree(title);
+                   if(!value.empty()&&g_title) SetWindowTextW(g_title,value.c_str());
+                 }
+                 return S_OK;
+               }).Get(),&titleToken);
            RECT rc{}; GetClientRect(g_hwnd,&rc); rc.left=SIDEBAR_W+12; rc.top=TOP_H; rc.right-=12; rc.bottom-=FOOTER_H;
            g_controller->put_Bounds(rc); g_controller->put_IsVisible(TRUE);
            return S_OK;
@@ -355,8 +367,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     WNDCLASSW wc{}; wc.lpfnWndProc=WndProc; wc.hInstance=instance;
     wc.lpszClassName=L"MangaReaderWindow"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1); RegisterClassW(&wc);
+    int screenW=GetSystemMetrics(SM_CXSCREEN), screenH=GetSystemMetrics(SM_CYSCREEN);
+    int windowW=(std::min)(1600,(std::max)(1100,screenW-48));
+    int windowH=(std::min)(900,(std::max)(700,screenH-96));
     HWND window=CreateWindowW(wc.lpszClassName,L"MangaReader — библиотека манхвы",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
-        CW_USEDEFAULT,CW_USEDEFAULT,1600,960,nullptr,nullptr,instance,nullptr);
+        CW_USEDEFAULT,CW_USEDEFAULT,windowW,windowH,nullptr,nullptr,instance,nullptr);
     if(!window) return 1;
     ShowWindow(window,show); UpdateWindow(window);
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
