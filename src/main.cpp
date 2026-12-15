@@ -313,60 +313,6 @@ void ReadCurrent() {
               return S_OK;
             }).Get());
         if(FAILED(hr)) { g_capturePending=false; Status(L"Не удалось запустить захват страницы."); }
-              } catch(...) {}
-              if(regions.empty()) { g_capturePending=false; Status(L"На видимой области сайта не найдены изображения, canvas или SVG."); return S_OK; }
-              if(!g_currentFrame) { HRESULT createHr=CreateStreamOnHGlobal(nullptr,TRUE,&g_currentFrame); if(FAILED(createHr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return S_OK; } }
-              LARGE_INTEGER frameStart{}; ULARGE_INTEGER frameSize{}; frameSize.QuadPart=0;
-              if(FAILED(g_currentFrame->SetSize(frameSize))||FAILED(g_currentFrame->Seek(frameStart,STREAM_SEEK_SET,nullptr))) { g_capturePending=false; Status(L"Не удалось очистить буфер снимка страницы."); return S_OK; }
-              HRESULT captureHr=g_webview->CapturePreview(
-                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,g_currentFrame.Get(),
-                Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-                  [regions,viewportW,viewportH](HRESULT result)->HRESULT {
-                    try {
-                    if(FAILED(result)) { g_capturePending=false; Status(L"Не удалось получить изображение страницы."); return S_OK; }
-                    LARGE_INTEGER zero{}; if(FAILED(g_currentFrame->Seek(zero,STREAM_SEEK_SET,nullptr))) { g_capturePending=false; Status(L"Не удалось прочитать буфер снимка страницы."); return S_OK; }
-                    Bitmap page(g_currentFrame.Get());
-                    if(page.GetLastStatus()!=Ok) { g_capturePending=false; Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
-                    std::wstring combined;
-                    const double scaleX=viewportW>0?static_cast<double>(page.GetWidth())/viewportW:1.0;
-                    const double scaleY=viewportH>0?static_cast<double>(page.GetHeight())/viewportH:1.0;
-                    for(const auto& r:regions) {
-                      int x=(std::max)(0,static_cast<int>(r.X*scaleX)), y=(std::max)(0,static_cast<int>(r.Y*scaleY));
-                      int right=(std::min)(static_cast<int>(page.GetWidth()),static_cast<int>((r.X+r.Width)*scaleX));
-                      int bottom=(std::min)(static_cast<int>(page.GetHeight()),static_cast<int>((r.Y+r.Height)*scaleY));
-                      if(right<=x||bottom<=y) continue;
-                      Rect clipped(x,y,right-x,bottom-y);
-                      std::unique_ptr<Bitmap> crop(page.Clone(clipped,PixelFormat32bppARGB));
-                      if(!crop||crop->GetLastStatus()!=Ok) continue;
-                      std::wstring part=RecognizeTwoPass(*crop);
-                      if(part.empty()) continue;
-                      if(combined.find(part)==std::wstring::npos) {
-                        if(!combined.empty()) combined+=L"\n";
-                        combined+=part;
-                      }
-                    }
-                    if(!combined.empty()) {
-                      std::wistringstream lines(combined); std::wstring phrase; bool spoken=false;
-                      while(std::getline(lines,phrase)) {
-                        if(!phrase.empty()) {
-                          const auto key=NormalizePhrase(phrase);
-                          const bool isNew=!key.empty()&&std::find(g_spokenHistory.begin(),g_spokenHistory.end(),key)==g_spokenHistory.end();
-                          Speak(phrase);
-                          if(isNew) spoken=true;
-                        }
-                      }
-                      Status(spoken?L"Озвучены новые реплики.":L"Новых реплик нет: повторы пропущены.");
-                    } else Status(L"В найденных изображениях текст не обнаружен.");
-                    g_capturePending=false;
-                    return S_OK;
-                    } catch(...) { g_capturePending=false; Status(L"Ошибка распознавания текста на снимке."); return S_OK; }
-                  }).Get());
-              if(FAILED(captureHr)) { g_capturePending=false; Status(L"Ошибка захвата изображения комикса."); }
-              return S_OK;
-            }).Get());
-        if(FAILED(hr)) { g_capturePending=false; Status(L"Не удалось определить область изображений."); }
-    } catch(...) {
-        g_capturePending=false;
         Status(L"Ошибка OCR. Проверьте наличие русского языкового пакета Windows.");
     }
 }
