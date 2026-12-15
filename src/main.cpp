@@ -313,6 +313,8 @@ void ReadCurrent() {
               return S_OK;
             }).Get());
         if(FAILED(hr)) { g_capturePending=false; Status(L"Не удалось запустить захват страницы."); }
+    } catch(...) {
+        g_capturePending=false;
         Status(L"Ошибка OCR. Проверьте наличие русского языкового пакета Windows.");
     }
 }
