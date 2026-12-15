@@ -91,7 +91,24 @@ namespace
         for (const auto& line : result.Lines())
         {
             const std::wstring lineText = line.Text().c_str();
-            const auto bounds = line.BoundingRect();
+            const auto words = line.Words();
+            if (words.Size() == 0)
+                continue;
+
+            auto bounds = words.GetAt(0).BoundingRect();
+            for (std::uint32_t i = 1; i < words.Size(); ++i)
+            {
+                const auto wordBounds = words.GetAt(i).BoundingRect();
+                const float left = (std::min)(bounds.X, wordBounds.X);
+                const float top = (std::min)(bounds.Y, wordBounds.Y);
+                const float right = (std::max)(bounds.X + bounds.Width, wordBounds.X + wordBounds.Width);
+                const float bottom = (std::max)(bounds.Y + bounds.Height, wordBounds.Y + wordBounds.Height);
+                bounds.X = left;
+                bounds.Y = top;
+                bounds.Width = right - left;
+                bounds.Height = bottom - top;
+            }
+
             if (lineText.size() < 3 || bounds.Height < 8.0f || bounds.Width < 10.0f)
                 continue;
 
