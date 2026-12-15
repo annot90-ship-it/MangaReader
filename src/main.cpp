@@ -136,7 +136,7 @@ bool SynthesizeAndPlay(const std::wstring& text) {
     HANDLE nullHandle=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     STARTUPINFOW si{}; si.cb=sizeof(si); si.dwFlags=STARTF_USESTDHANDLES|STARTF_USESHOWWINDOW;
     si.wShowWindow=SW_HIDE; si.hStdInput=inRead; si.hStdOutput=outWrite; si.hStdError=nullHandle;
-    std::wstring command=L"\""+python.wstring()+L"\" -m piper_tts --model \""+model.wstring()+L"\" --config \""+config.wstring()+L"\" --output_file -";
+    std::wstring command=L"\""+python.wstring()+L"\" -X utf8 -m piper_tts --model \""+model.wstring()+L"\" --config \""+config.wstring()+L"\" --output_file -";
     PROCESS_INFORMATION pi{};
     BOOL ok=CreateProcessW(python.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,root.c_str(),&si,&pi);
     CloseHandle(outWrite); CloseHandle(inRead); CloseHandle(nullHandle);
@@ -635,7 +635,6 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     GdiplusStartupInput gd; GdiplusStartup(&g_gdiplus,&gd,nullptr);
     winrt::init_apartment(apartment_type::single_threaded);
-    g_audioWorker=std::thread(AudioWorker);
     Language russianLanguage(L"ru-RU");
     if(OcrEngine::IsLanguageSupported(russianLanguage))
         g_ocr=OcrEngine::TryCreateFromLanguage(russianLanguage);
@@ -649,7 +648,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     int windowH=(std::min)(900,(std::max)(700,screenH-96));
     HWND window=CreateWindowW(wc.lpszClassName,L"MangaReader — библиотека манхвы",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
         CW_USEDEFAULT,CW_USEDEFAULT,windowW,windowH,nullptr,nullptr,instance,nullptr);
-    if(!window) return 1;
+    if(!window) { winrt::uninit_apartment(); GdiplusShutdown(g_gdiplus); return 1; }
+    g_audioWorker=std::thread(AudioWorker);
     ShowWindow(window,show); UpdateWindow(window);
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     GdiplusShutdown(g_gdiplus); winrt::uninit_apartment(); return 0;
