@@ -20,6 +20,8 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <regex>
+#include <memory>
 
 using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
@@ -195,31 +197,70 @@ void ReadCurrent() {
             SaveProgress();
             return;
         }
-        // Захват только содержимого встроенного WebView2 — не рабочего стола.
         if(!g_webview || !g_controller) return;
         g_capturePending=true;
-        ComPtr<IStream> stream;
-        HRESULT hr=CreateStreamOnHGlobal(nullptr,TRUE,&stream);
-        if(FAILED(hr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return; }
-        hr=g_webview->CapturePreview(
-            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-            stream.Get(),
-            Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-                [stream](HRESULT captureResult)->HRESULT {
+        // Получаем координаты только крупных видимых изображений манхвы.
+        // Заголовки, меню и прочие HTML-элементы сайта в OCR не передаются.
+        const wchar_t* script =
+          L"(()=>{const d=window.devicePixelRatio||1;return [...document.images].map(i=>{"
+          L"const r=i.getBoundingClientRect();return {x:Math.round(r.left*d),y:Math.round(r.top*d),"
+          L"w:Math.round(r.width*d),h:Math.round(r.height*d)};"
+          L"}).filter(r=>r.w>=220&&r.h>=180&&r.x<innerWidth*d&&r.y<innerHeight*d&&"
+          L"r.x+r.w>0&&r.y+r.h>0);})()";
+        HRESULT hr=g_webview->ExecuteScript(script,
+          Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+            [](HRESULT scriptResult,LPCWSTR json)->HRESULT {
+              if(FAILED(scriptResult)||!json) { g_capturePending=false; Status(L"Не удалось определить изображения комикса."); return S_OK; }
+              std::vector<Rect> regions;
+              try {
+                const std::wstring data(json);
+                const std::wregex pattern(LR"REGEX(\{"x":(-?\d+),"y":(-?\d+),"w":(\d+),"h":(\d+)\})REGEX");
+                for(std::wsregex_iterator it(data.begin(),data.end(),pattern),last;it!=last;++it) {
+                  int x=std::stoi((*it)[1]), y=std::stoi((*it)[2]);
+                  int w=std::stoi((*it)[3]), h=std::stoi((*it)[4]);
+                  if(w>=220&&h>=180) regions.emplace_back(x,y,w,h);
+                }
+              } catch(...) {}
+              if(regions.empty()) { g_capturePending=false; Status(L"На экране не найдено крупных изображений манхвы."); return S_OK; }
+              ComPtr<IStream> stream;
+              HRESULT createHr=CreateStreamOnHGlobal(nullptr,TRUE,&stream);
+              if(FAILED(createHr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return S_OK; }
+              HRESULT captureHr=g_webview->CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,stream.Get(),
+                Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+                  [stream,regions](HRESULT result)->HRESULT {
                     g_capturePending=false;
-                    if(FAILED(captureResult)) { Status(L"Не удалось получить изображение страницы."); return captureResult; }
+                    if(FAILED(result)) { Status(L"Не удалось получить изображение страницы."); return S_OK; }
                     LARGE_INTEGER zero{}; stream->Seek(zero,STREAM_SEEK_SET,nullptr);
-                    Bitmap bmp(stream.Get());
-                    if(bmp.GetLastStatus()!=Ok) { Status(L"Не удалось прочитать изображение страницы."); return S_OK; }
-                    std::wstring text=RecognizeTwoPass(bmp);
-                    if(!text.empty()) { Speak(text); Status(L"Распознан текст только внутри встроенной страницы."); }
-                    else Status(L"Текст комикса не обнаружен в видимой области.");
+                    Bitmap page(stream.Get());
+                    if(page.GetLastStatus()!=Ok) { Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
+                    std::wstring combined;
+                    for(const auto& r:regions) {
+                      int x=(std::max)(0,r.X), y=(std::max)(0,r.Y);
+                      int right=(std::min)(static_cast<int>(page.GetWidth()),r.X+r.Width);
+                      int bottom=(std::min)(static_cast<int>(page.GetHeight()),r.Y+r.Height);
+                      if(right<=x||bottom<=y) continue;
+                      Rect clipped(x,y,right-x,bottom-y);
+                      std::unique_ptr<Bitmap> crop(page.Clone(clipped,PixelFormat32bppARGB));
+                      if(!crop||crop->GetLastStatus()!=Ok) continue;
+                      std::wstring part=RecognizeTwoPass(*crop);
+                      if(part.empty()) continue;
+                      if(combined.find(part)==std::wstring::npos) {
+                        if(!combined.empty()) combined+=L"\n";
+                        combined+=part;
+                      }
+                    }
+                    if(!combined.empty()) { Speak(combined); Status(L"Распознаны надписи на изображениях манхвы."); }
+                    else Status(L"В найденных изображениях текст не обнаружен.");
                     return S_OK;
-                }).Get());
-        if(FAILED(hr)) { g_capturePending=false; Status(L"Ошибка захвата встроенной страницы."); }
+                  }).Get());
+              if(FAILED(captureHr)) { g_capturePending=false; Status(L"Ошибка захвата изображения комикса."); }
+              return S_OK;
+            }).Get());
+        if(FAILED(hr)) { g_capturePending=false; Status(L"Не удалось определить область изображений."); }
     } catch(...) {
         g_capturePending=false;
-        Status(L"Ошибка OCR. Проверьте языковой пакет распознавания Windows.");
+        Status(L"Ошибка OCR. Проверьте наличие русского языкового пакета Windows.");
     }
 }
 void Layout() {
