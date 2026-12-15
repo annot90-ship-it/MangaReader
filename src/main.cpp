@@ -122,8 +122,12 @@ fs::path VoiceModel(const std::wstring& text) {
     const bool female=g_voiceMode==1 || (g_voiceMode==0 && FemaleText(text) && !MaleText(text));
     return TtsRoot()/L"voices"/(female?L"ru_RU-irina-medium.onnx":L"ru_RU-ruslan-medium.onnx");
 }
+void StopPiperProcess();
 bool StartPiperProcess() {
-    if(g_piperProcess.hProcess && WaitForSingleObject(g_piperProcess.hProcess,0)==WAIT_TIMEOUT) return true;
+    if(g_piperProcess.hProcess) {
+        if(WaitForSingleObject(g_piperProcess.hProcess,0)==WAIT_TIMEOUT) return true;
+        StopPiperProcess();
+    }
     SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
     HANDLE outRead{},outWrite{},inRead{},inWrite{};
     if(!CreatePipe(&outRead,&outWrite,&sa,0)) return false;
