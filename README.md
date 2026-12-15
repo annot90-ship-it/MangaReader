@@ -20,10 +20,10 @@ Offline Windows desktop prototype for reading comic text from the visible screen
 
 ## Build
 
-\`\`\`powershell
+```powershell
 cmake -S . -B build -A x64
 cmake --build build --config Release
-\`\`\`
+```
 
 ## Current limitations
 
