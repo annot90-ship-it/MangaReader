@@ -36,7 +36,7 @@ using namespace winrt::Windows::Globalization;
 namespace fs = std::filesystem;
 
 namespace {
-constexpr int ID_URL=101, ID_GO=102, ID_IMAGES=103, ID_LIBRARY=104, ID_READ=105, ID_PAUSE=106, ID_PREV=107, ID_NEXT=108, ID_TITLE=109;
+constexpr int ID_URL=101, ID_GO=102, ID_IMAGES=103, ID_LIBRARY=104, ID_READ=105, ID_PAUSE=106, ID_PREV=107, ID_NEXT=108, ID_TITLE=109, ID_NAV_LIBRARY=110, ID_NAV_WEB=111, ID_NAV_LOCAL=112;
 constexpr int SIDEBAR_W=224, TOP_H=118, FOOTER_H=62;
 bool g_isFullscreen=false; WINDOWPLACEMENT g_placement{sizeof(WINDOWPLACEMENT)}; DWORD g_savedStyle=0;
 HWND g_hwnd{}, g_url{}, g_title{}, g_status{};
@@ -294,11 +294,16 @@ void ReadCurrent() {
 void Layout() {
     RECT r{}; GetClientRect(g_hwnd,&r);
     const int contentW=(std::max)(420L,r.right-SIDEBAR_W-40);
-    MoveWindow(g_url,SIDEBAR_W+24,24,(std::max)(220,contentW-520),38,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_GO),r.right-486,24,86,38,TRUE);
-    MoveWindow(g_title,r.right-390,24,210,38,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_IMAGES),r.right-170,24,76,38,TRUE);
-    MoveWindow(GetDlgItem(g_hwnd,ID_LIBRARY),r.right-86,24,74,38,TRUE);
+    const int left=SIDEBAR_W+24;
+    const int rightPad=18;
+    const int fixed=86+10+170+10+112+10+100;
+    const int urlW=(std::max)(170,contentW-fixed);
+    MoveWindow(g_url,left,24,urlW,38,TRUE);
+    int x=left+urlW+10;
+    MoveWindow(GetDlgItem(g_hwnd,ID_GO),x,24,86,38,TRUE); x+=96;
+    MoveWindow(g_title,x,24,170,38,TRUE); x+=180;
+    MoveWindow(GetDlgItem(g_hwnd,ID_IMAGES),x,24,112,38,TRUE); x+=122;
+    MoveWindow(GetDlgItem(g_hwnd,ID_LIBRARY),x,24,100,38,TRUE);
     MoveWindow(GetDlgItem(g_hwnd,ID_READ),SIDEBAR_W+24,72,108,34,TRUE);
     MoveWindow(GetDlgItem(g_hwnd,ID_PAUSE),SIDEBAR_W+140,72,108,34,TRUE);
     MoveWindow(GetDlgItem(g_hwnd,ID_PREV),SIDEBAR_W+258,72,68,34,TRUE);
@@ -325,9 +330,9 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         CreateWindowW(L"STATIC",L"MANGAREADER",WS_CHILD|WS_VISIBLE,22,22,180,34,h,nullptr,nullptr,nullptr);
         CreateWindowW(L"STATIC",L"ЧИТАЛЬНАЯ СТУДИЯ",WS_CHILD|WS_VISIBLE,22,54,180,22,h,nullptr,nullptr,nullptr);
         CreateWindowW(L"STATIC",L"РАЗДЕЛЫ",WS_CHILD|WS_VISIBLE,22,112,180,22,h,nullptr,nullptr,nullptr);
-        CreateWindowW(L"STATIC",L"Библиотека манхвы",WS_CHILD|WS_VISIBLE,22,146,190,30,h,nullptr,nullptr,nullptr);
-        CreateWindowW(L"STATIC",L"Онлайн-читалка",WS_CHILD|WS_VISIBLE,22,184,190,30,h,nullptr,nullptr,nullptr);
-        CreateWindowW(L"STATIC",L"Локальные страницы",WS_CHILD|WS_VISIBLE,22,222,190,30,h,nullptr,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Библиотека манхвы",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,14,142,196,34,h,(HMENU)ID_NAV_LIBRARY,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Онлайн-читалка",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,14,182,196,34,h,(HMENU)ID_NAV_WEB,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Локальные страницы",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,14,222,196,34,h,(HMENU)ID_NAV_LOCAL,nullptr,nullptr);
         CreateWindowW(L"STATIC",L"ОЗВУЧИВАНИЕ",WS_CHILD|WS_VISIBLE,22,286,180,22,h,nullptr,nullptr,nullptr);
         CreateWindowW(L"STATIC",L"Голос Windows · Русский",WS_CHILD|WS_VISIBLE,22,320,190,30,h,nullptr,nullptr,nullptr);
         CreateWindowW(L"STATIC",L"Поддержка до Full HD",WS_CHILD|WS_VISIBLE,22,356,190,30,h,nullptr,nullptr,nullptr);
@@ -363,7 +368,10 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         switch(LOWORD(w)) {
         case ID_GO: Navigate(); break;
         case ID_IMAGES: LoadImages(); break;
-        case ID_LIBRARY: fs::create_directories(AppRoot()/L"Библиотека"); ShellExecuteW(h,L"open",(AppRoot()/L"Библиотека").c_str(),nullptr,nullptr,SW_SHOW); break;
+        case ID_LIBRARY:
+        case ID_NAV_LIBRARY: fs::create_directories(AppRoot()/L"Библиотека"); ShellExecuteW(h,L"open",(AppRoot()/L"Библиотека").c_str(),nullptr,nullptr,SW_SHOW); Status(L"Открыта библиотека сохранённых страниц."); break;
+        case ID_NAV_WEB: g_showBrowser=true; if(g_controller) g_controller->put_IsVisible(TRUE); Status(L"Откройте сайт манхвы в онлайн-читалке."); break;
+        case ID_NAV_LOCAL: if(!g_pages.empty()){g_showBrowser=false;if(g_controller)g_controller->put_IsVisible(FALSE);InvalidateRect(h,nullptr,TRUE);Status(L"Открыты локальные страницы манхвы.");}else{LoadImages();} break;
         case ID_READ: ReadCurrent(); break;
         case ID_PAUSE:
             g_isPaused=!g_isPaused;
