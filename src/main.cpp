@@ -171,7 +171,7 @@ bool StartPiperProcess() {
     PROCESS_INFORMATION pi{};
     BOOL ok=CreateProcessW(python.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,root.c_str(),&si,&pi);
     CloseHandle(outWrite); CloseHandle(inRead); CloseHandle(nullHandle);
-    if(!ok) { CloseHandle(outRead); CloseHandle(inWrite); return false; }
+    if(!ok) { CloseHandle(outRead); CloseHandle(inWrite); Status(L"Не удалось запустить встроенный Python Piper TTS."); return false; }
     g_piperInput=inWrite; g_piperOutput=outRead; g_piperProcess=pi;
     return true;
 }
@@ -222,7 +222,11 @@ bool SynthesizeAndPlay(const std::wstring& text) {
     if(!ReadPipeAll(g_piperOutput,wav.data(),wavSize)) {
         Status(L"Не удалось получить аудиобуфер Piper TTS."); StopPiperProcess(); return false;
     }
-    return PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()),nullptr,SND_MEMORY|SND_SYNC|SND_NODEFAULT)!=FALSE;
+    if(!PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()),nullptr,SND_MEMORY|SND_SYNC|SND_NODEFAULT)) {
+        Status(L"Ошибка воспроизведения аудио Piper TTS.");
+        return false;
+    }
+    return true;
 }
 void AudioWorker() {
     for(;;) {
