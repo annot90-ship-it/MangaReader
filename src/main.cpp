@@ -223,7 +223,7 @@ void ReadCurrent() {
           const host=location.hostname;
           if(host.endsWith('mangalib.me')){
             try{
-              const apiEntry=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/api\\.cdnlibs\\.org\\/api\\/manga\\/.+\\/chapter\\?/.test(u));
+              const apiEntry=performance.getEntriesByType('resource').map(x=>x.name).reverse().find(u=>/api\.cdnlibs\.org\/api\/manga\/.+\/chapter\?/.test(u));
               if(apiEntry){
                 const response=await fetch(apiEntry,{credentials:'include',headers:{'Accept':'application/json','Referer':location.origin+'/' }});
                 if(response.ok){
@@ -242,7 +242,7 @@ void ReadCurrent() {
                         const img=document.createElement('img');
                         img.alt='Страница '+(p.slug||'');img.loading='eager';img.decoding='async';
                         img.style.cssText='display:block;width:100%;height:auto;max-width:100%;margin:0 auto 8px;';
-                        const path=String(p.url).replace(/^\\/+/, '');
+                        const path=String(p.url).replace(/^\/+/, '');
                         img.src='https://img3.cdnlibs.org/'+path;
                         img.onerror=()=>{if(!img.dataset.retry){img.dataset.retry='1';img.src='https://img3.cdnrulib.link/'+path;}};
                         root.appendChild(img);
@@ -268,7 +268,7 @@ void ReadCurrent() {
           };
           scan(document);
           return {vw,vh,items};
-        })())JS"
+        })())JS";
         HRESULT hr=g_webview->ExecuteScript(script,
           Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
             [](HRESULT scriptResult,LPCWSTR json)->HRESULT {
