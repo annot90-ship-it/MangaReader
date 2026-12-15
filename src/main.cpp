@@ -256,42 +256,48 @@ std::wstring OcrBitmap(Bitmap& bmp) {
     DataWriter writer; writer.WriteBytes(array_view<uint8_t const>(px));
     auto sb=SoftwareBitmap::CreateCopyFromBuffer(writer.DetachBuffer(),BitmapPixelFormat::Bgra8,w,h,BitmapAlphaMode::Ignore);
     auto result=g_ocr.RecognizeAsync(sb).get();
-    std::wstring out;
-    double previousBottom=-1, previousRight=-1, previousY=-1, previousHeight=0;
+    struct OcrLineData { std::wstring text; double left,top,right,bottom; };
+    std::vector<OcrLineData> ordered;
     for(auto const& line:result.Lines()) {
         std::wstring t=line.Text().c_str();
         size_t letters=0; for(wchar_t c:t) if(iswalpha(c)) ++letters;
         if(letters<2) continue;
-        double left=0, top=0, right=0, bottom=0;
-        bool hasBounds=false;
+        OcrLineData item{}; bool hasBounds=false;
         for(auto const& word:line.Words()) {
-            const auto wordBounds=word.BoundingRect();
+            const auto bounds=word.BoundingRect();
             if(!hasBounds) {
-                left=wordBounds.X; top=wordBounds.Y;
-                right=wordBounds.X+wordBounds.Width;
-                bottom=wordBounds.Y+wordBounds.Height;
+                item.left=bounds.X; item.top=bounds.Y;
+                item.right=bounds.X+bounds.Width; item.bottom=bounds.Y+bounds.Height;
                 hasBounds=true;
             } else {
-                left=(std::min)(left,static_cast<double>(wordBounds.X));
-                top=(std::min)(top,static_cast<double>(wordBounds.Y));
-                right=(std::max)(right,static_cast<double>(wordBounds.X+wordBounds.Width));
-                bottom=(std::max)(bottom,static_cast<double>(wordBounds.Y+wordBounds.Height));
+                item.left=(std::min)(item.left,static_cast<double>(bounds.X));
+                item.top=(std::min)(item.top,static_cast<double>(bounds.Y));
+                item.right=(std::max)(item.right,static_cast<double>(bounds.X+bounds.Width));
+                item.bottom=(std::max)(item.bottom,static_cast<double>(bounds.Y+bounds.Height));
             }
         }
-        if(!hasBounds) continue;
-        const double height=bottom-top;
+        if(hasBounds) { item.text=std::move(t); ordered.push_back(std::move(item)); }
+    }
+    std::sort(ordered.begin(),ordered.end(),[](const OcrLineData& a,const OcrLineData& b) {
+        if(a.top!=b.top) return a.top<b.top;
+        return a.left<b.left;
+    });
+    std::wstring out;
+    double previousBottom=-1, previousRight=-1, previousY=-1, previousHeight=0;
+    for(const auto& line:ordered) {
+        const double height=line.bottom-line.top;
         if(previousBottom>=0) {
-            const double verticalGap=top-previousBottom;
-            const double horizontalGap=left-previousRight;
+            const double verticalGap=line.top-previousBottom;
+            const double horizontalGap=line.left-previousRight;
             const double lineHeight=(std::max)(height,previousHeight);
             const bool newBubble=verticalGap>(std::max)(12.0,lineHeight*1.45) ||
-                (top-previousY<lineHeight*0.6 && horizontalGap>lineHeight*1.5);
+                (line.top-previousY<lineHeight*0.6 && horizontalGap>lineHeight*1.5);
             out+=newBubble?L"\n\n":L"\n";
         }
-        out+=t;
-        previousBottom=bottom;
-        previousRight=right;
-        previousY=top;
+        out+=line.text;
+        previousBottom=line.bottom;
+        previousRight=line.right;
+        previousY=line.top;
         previousHeight=height;
     }
     return out;
