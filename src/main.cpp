@@ -296,14 +296,14 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
     case WM_CREATE:
         g_hwnd=h;
         g_url=CreateWindowW(L"EDIT",L"https://",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,0,0,0,0,h,(HMENU)ID_URL,nullptr,nullptr);
-        CreateWindowW(L"BUTTON",L"Открыть",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_GO,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Открыть",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,0,0,0,0,h,(HMENU)ID_GO,nullptr,nullptr);
         g_title=CreateWindowW(L"EDIT",L"Название манхвы",WS_CHILD|WS_VISIBLE|WS_BORDER|ES_AUTOHSCROLL,0,0,0,0,h,(HMENU)ID_TITLE,nullptr,nullptr);
-        CreateWindowW(L"BUTTON",L"Добавить страницы",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_IMAGES,nullptr,nullptr);
-        CreateWindowW(L"BUTTON",L"Библиотека",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_LIBRARY,nullptr,nullptr);
-        CreateWindowW(L"BUTTON",L"Читать",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_READ,nullptr,nullptr);
-        CreateWindowW(L"BUTTON",L"Пауза",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_PAUSE,nullptr,nullptr);
-        CreateWindowW(L"BUTTON",L"Назад",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_PREV,nullptr,nullptr);
-        CreateWindowW(L"BUTTON",L"Далее",WS_CHILD|WS_VISIBLE,0,0,0,0,h,(HMENU)ID_NEXT,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Добавить страницы",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,0,0,0,0,h,(HMENU)ID_IMAGES,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Библиотека",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,0,0,0,0,h,(HMENU)ID_LIBRARY,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Читать",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,0,0,0,0,h,(HMENU)ID_READ,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Пауза",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,0,0,0,0,h,(HMENU)ID_PAUSE,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Назад",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,0,0,0,0,h,(HMENU)ID_PREV,nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Далее",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,0,0,0,0,h,(HMENU)ID_NEXT,nullptr,nullptr);
         g_status=CreateWindowW(L"STATIC",L"Готово к чтению",WS_CHILD|WS_VISIBLE,0,0,0,0,h,nullptr,nullptr,nullptr);
         g_darkBrush=CreateSolidBrush(RGB(16,19,27)); g_panelBrush=CreateSolidBrush(RGB(31,38,51));
         g_sidebarBrush=CreateSolidBrush(RGB(22,27,37)); g_accentBrush=CreateSolidBrush(RGB(111,86,214));
@@ -325,6 +325,25 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
     case WM_CTLCOLORSTATIC: { HDC dc=(HDC)w; HWND child=(HWND)l; RECT cr{}; GetWindowRect(child,&cr); MapWindowPoints(nullptr,h,(POINT*)&cr,2); if(cr.right<=SIDEBAR_W){SetTextColor(dc,RGB(191,199,216));SetBkColor(dc,RGB(22,27,37));return (LRESULT)g_sidebarBrush;} SetTextColor(dc,RGB(224,229,238)); SetBkColor(dc,RGB(16,19,27)); return (LRESULT)g_darkBrush; }
     case WM_CTLCOLOREDIT: { HDC dc=(HDC)w; SetTextColor(dc,RGB(242,244,248)); SetBkColor(dc,RGB(31,36,46)); return (LRESULT)g_panelBrush; }
     case WM_CTLCOLORBTN: { HDC dc=(HDC)w; SetTextColor(dc,RGB(242,244,248)); SetBkColor(dc,RGB(45,53,67)); return (LRESULT)g_panelBrush; }
+    case WM_DRAWITEM: {
+        auto* item=reinterpret_cast<DRAWITEMSTRUCT*>(l);
+        if(item&&item->CtlType==ODT_BUTTON) {
+            HDC dc=item->hDC; RECT rc=item->rcItem;
+            bool primary=item->CtlID==ID_READ;
+            bool pressed=(item->itemState&ODS_SELECTED)!=0;
+            COLORREF fill=primary?RGB(111,86,214):(pressed?RGB(58,67,85):RGB(43,51,66));
+            HBRUSH brush=CreateSolidBrush(fill); HBRUSH old=(HBRUSH)SelectObject(dc,brush);
+            HPEN pen=CreatePen(PS_SOLID,1,fill); HPEN oldPen=(HPEN)SelectObject(dc,pen);
+            RoundRect(dc,rc.left,rc.top,rc.right,rc.bottom,10,10);
+            SetBkMode(dc,TRANSPARENT); SetTextColor(dc,RGB(248,249,252));
+            wchar_t caption[128]{}; GetWindowTextW(item->hwndItem,caption,128);
+            SelectObject(dc,g_uiFont);
+            DrawTextW(dc,caption,-1,&rc,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+            SelectObject(dc,old); SelectObject(dc,oldPen); DeleteObject(brush); DeleteObject(pen);
+            return TRUE;
+        }
+        break;
+    }
     case WM_COMMAND:
         switch(LOWORD(w)) {
         case ID_GO: Navigate(); break;
