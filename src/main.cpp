@@ -22,6 +22,9 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <deque>
+#include <sstream>
+#include <cwctype>
 #include <regex>
 #include <memory>
 
@@ -50,6 +53,25 @@ bool g_isPaused=false, g_showBrowser=true, g_capturePending=false;
 HBRUSH g_darkBrush{}, g_panelBrush{}, g_sidebarBrush{}, g_accentBrush{};
 HFONT g_uiFont{};
 std::wstring g_lastText;
+std::deque<std::wstring> g_spokenHistory;
+ComPtr<IStream> g_currentFrame;
+std::wstring NormalizePhrase(const std::wstring& value) {
+    std::wstring out; bool pendingSpace=false;
+    for(wchar_t c:value) {
+        if(iswspace(c)) { pendingSpace=!out.empty(); continue; }
+        if(pendingSpace) { out.push_back(L' '); pendingSpace=false; }
+        out.push_back(static_cast<wchar_t>(towlower(c)));
+    }
+    return out;
+}
+bool AlreadySpoken(const std::wstring& phrase) {
+    const auto key=NormalizePhrase(phrase);
+    if(key.empty()) return true;
+    if(std::find(g_spokenHistory.begin(),g_spokenHistory.end(),key)!=g_spokenHistory.end()) return true;
+    g_spokenHistory.push_back(key);
+    if(g_spokenHistory.size()>15) g_spokenHistory.pop_front();
+    return false;
+}
 ComPtr<ISpVoice> g_voice;
 OcrEngine g_ocr{nullptr};
 
@@ -70,7 +92,7 @@ void ApplyUiFont(HWND parent) {
     for(HWND child=GetWindow(parent,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) SendMessageW(child,WM_SETFONT,(WPARAM)g_uiFont,TRUE);
 }
 void Speak(const std::wstring& s) {
-    if(g_isPaused || s.empty() || s==g_lastText) return;
+    if(g_isPaused || s.empty() || AlreadySpoken(s)) return;
     g_lastText=s;
     if(g_voice) {
         HRESULT hr=g_voice->Speak(s.c_str(),SPF_ASYNC|SPF_IS_NOT_XML,nullptr);
@@ -289,17 +311,16 @@ void ReadCurrent() {
                 }
               } catch(...) {}
               if(regions.empty()) { g_capturePending=false; Status(L"На видимой области сайта не найдены изображения, canvas или SVG."); return S_OK; }
-              ComPtr<IStream> stream;
-              HRESULT createHr=CreateStreamOnHGlobal(nullptr,TRUE,&stream);
-              if(FAILED(createHr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return S_OK; }
+              if(!g_currentFrame) { HRESULT createHr=CreateStreamOnHGlobal(nullptr,TRUE,&g_currentFrame); if(FAILED(createHr)) { g_capturePending=false; Status(L"Не удалось подготовить снимок страницы."); return S_OK; } }
+              LARGE_INTEGER frameStart{}; ULARGE_INTEGER frameSize{}; frameSize.QuadPart=0;
+              g_currentFrame->SetSize(frameSize); g_currentFrame->Seek(frameStart,STREAM_SEEK_SET,nullptr);
               HRESULT captureHr=g_webview->CapturePreview(
-                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,stream.Get(),
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,g_currentFrame.Get(),
                 Callback<ICoreWebView2CapturePreviewCompletedHandler>(
-                  [stream,regions,viewportW,viewportH](HRESULT result)->HRESULT {
-                    g_capturePending=false;
+                  [regions,viewportW,viewportH](HRESULT result)->HRESULT {
                     if(FAILED(result)) { Status(L"Не удалось получить изображение страницы."); return S_OK; }
-                    LARGE_INTEGER zero{}; stream->Seek(zero,STREAM_SEEK_SET,nullptr);
-                    Bitmap page(stream.Get());
+                    LARGE_INTEGER zero{}; g_currentFrame->Seek(zero,STREAM_SEEK_SET,nullptr);
+                    Bitmap page(g_currentFrame.Get());
                     if(page.GetLastStatus()!=Ok) { Status(L"Не удалось прочитать снимок страницы."); return S_OK; }
                     std::wstring combined;
                     const double scaleX=viewportW>0?static_cast<double>(page.GetWidth())/viewportW:1.0;
@@ -319,8 +340,12 @@ void ReadCurrent() {
                         combined+=part;
                       }
                     }
-                    if(!combined.empty()) { Speak(combined); Status(L"Распознаны надписи на изображениях манхвы."); }
-                    else Status(L"В найденных изображениях текст не обнаружен.");
+                    if(!combined.empty()) {
+                      std::wistringstream lines(combined); std::wstring phrase; bool spoken=false;
+                      while(std::getline(lines,phrase)) { if(!phrase.empty()&&!AlreadySpoken(phrase)) { Speak(phrase); spoken=true; } }
+                      Status(spoken?L"Озвучены новые реплики.":L"Новых реплик нет: повторы пропущены.");
+                    } else Status(L"В найденных изображениях текст не обнаружен.");
+                    g_capturePending=false;
                     return S_OK;
                   }).Get());
               if(FAILED(captureHr)) { g_capturePending=false; Status(L"Ошибка захвата изображения комикса."); }
@@ -418,7 +443,6 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
             g_isPaused=!g_isPaused;
             if(g_isPaused) {
                 if(g_voice) g_voice->Speak(L"",SPF_PURGEBEFORESPEAK,nullptr);
-                g_lastText.clear();
                 SetWindowTextW(GetDlgItem(h,ID_PAUSE),L"Продолжить");
                 Status(L"Чтение приостановлено.");
             } else {
@@ -433,7 +457,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
             break;
         case ID_NEXT:
             if(!g_showBrowser&&g_page+1<g_pages.size()){++g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();ReadCurrent();}
-            else if(g_showBrowser&&g_webview){g_webview->ExecuteScript(L"window.scrollBy({top:Math.max(400,innerHeight*0.8),behavior:'smooth'});",nullptr);g_lastText.clear();ReadCurrent();}
+            else if(g_showBrowser&&g_webview&&!g_capturePending){g_capturePending=true;g_webview->ExecuteScript(L"window.scrollBy({top:Math.max(400,innerHeight*0.8),behavior:'smooth'});",Callback<ICoreWebView2ExecuteScriptCompletedHandler>([](HRESULT,LPCWSTR)->HRESULT{g_capturePending=false;ReadCurrent();return S_OK;}).Get());}
             break;
         } return 0;
     case WM_TIMER: if(g_showBrowser&&!g_isPaused&&!IsIconic(h)&&GetForegroundWindow()==h) ReadCurrent(); return 0;
