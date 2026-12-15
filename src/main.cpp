@@ -194,20 +194,36 @@ std::wstring OcrBitmap(Bitmap& bmp) {
         std::wstring t=line.Text().c_str();
         size_t letters=0; for(wchar_t c:t) if(iswalpha(c)) ++letters;
         if(letters<2) continue;
-        const auto bounds=line.BoundingRect();
-        const double height=bounds.Height;
+        double left=0, top=0, right=0, bottom=0;
+        bool hasBounds=false;
+        for(auto const& word:line.Words()) {
+            const auto wordBounds=word.BoundingRect();
+            if(!hasBounds) {
+                left=wordBounds.X; top=wordBounds.Y;
+                right=wordBounds.X+wordBounds.Width;
+                bottom=wordBounds.Y+wordBounds.Height;
+                hasBounds=true;
+            } else {
+                left=(std::min)(left,static_cast<double>(wordBounds.X));
+                top=(std::min)(top,static_cast<double>(wordBounds.Y));
+                right=(std::max)(right,static_cast<double>(wordBounds.X+wordBounds.Width));
+                bottom=(std::max)(bottom,static_cast<double>(wordBounds.Y+wordBounds.Height));
+            }
+        }
+        if(!hasBounds) continue;
+        const double height=bottom-top;
         if(previousBottom>=0) {
-            const double verticalGap=bounds.Y-previousBottom;
-            const double horizontalGap=bounds.X-previousRight;
+            const double verticalGap=top-previousBottom;
+            const double horizontalGap=left-previousRight;
             const double lineHeight=(std::max)(height,previousHeight);
             const bool newBubble=verticalGap>(std::max)(12.0,lineHeight*1.45) ||
-                (bounds.Y-previousY<lineHeight*0.6 && horizontalGap>lineHeight*1.5);
+                (top-previousY<lineHeight*0.6 && horizontalGap>lineHeight*1.5);
             out+=newBubble?L"\n\n":L"\n";
         }
         out+=t;
-        previousBottom=bounds.Y+bounds.Height;
-        previousRight=bounds.X+bounds.Width;
-        previousY=bounds.Y;
+        previousBottom=bottom;
+        previousRight=right;
+        previousY=top;
         previousHeight=height;
     }
     return out;
