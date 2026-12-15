@@ -56,6 +56,32 @@ jobs:
               !(Test-Path (Join-Path $voices "ru_RU-ruslan-medium.onnx"))) {
             throw "Не удалось подготовить Piper TTS и русские модели."
           }
+      - name: Проверка офлайн-синтеза Piper
+        shell: pwsh
+        run: |
+          $testScript = Join-Path $env:RUNNER_TEMP "test-piper.py"
+          @'
+          import struct
+          import subprocess
+          import sys
+          worker = sys.argv[2]
+          result = subprocess.run(
+              [sys.argv[1], "-X", "utf8", worker],
+              input="F\tПроверка офлайн-синтеза речи.".encode("utf-8"),
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              timeout=180,
+              cwd="resources/tts"
+          )
+          if result.returncode != 0 or len(result.stdout) < 48:
+              raise SystemExit("Piper worker failed: " + result.stderr.decode("utf-8", "replace"))
+          size = struct.unpack("<I", result.stdout[:4])[0]
+          wav = result.stdout[4:]
+          if size != len(wav) or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+              raise SystemExit("Piper did not return a valid WAV buffer")
+          print("Piper offline voice test passed")
+          '@ | Set-Content -Path $testScript -Encoding utf8
+          python $testScript (Join-Path $PWD "resources/tts/python/python.exe") (Join-Path $PWD "resources/tts/piper_worker.py")
       - name: Настройка проекта
         run: cmake -S . -B build -A x64 "-DWEBVIEW2_DIR=$env:WEBVIEW2_DIR"
       - name: Сборка
