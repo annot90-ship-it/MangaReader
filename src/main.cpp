@@ -72,7 +72,10 @@ void ApplyUiFont(HWND parent) {
 void Speak(const std::wstring& s) {
     if(g_isPaused || s.empty() || s==g_lastText) return;
     g_lastText=s;
-    if(g_voice) g_voice->Speak(s.c_str(),SPF_ASYNC|SPF_IS_NOT_XML,nullptr);
+    if(g_voice) {
+        HRESULT hr=g_voice->Speak(s.c_str(),SPF_ASYNC|SPF_IS_NOT_XML,nullptr);
+        if(FAILED(hr)) Status(L"Системная озвучка Windows недоступна. Проверьте установленные голоса.");
+    } else Status(L"Не удалось запустить системную озвучку Windows.");
 }
 std::wstring OcrBitmap(Bitmap& bmp) {
     if(!g_ocr) return L"";
@@ -375,10 +378,25 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         case ID_READ: ReadCurrent(); break;
         case ID_PAUSE:
             g_isPaused=!g_isPaused;
-            if(g_voice) g_voice->Speak(L"",SPF_PURGEBEFORESPEAK,nullptr);
-            SetWindowTextW(GetDlgItem(h,ID_PAUSE),g_isPaused?L"Продолжить":L"Пауза"); break;
-        case ID_PREV: if(g_page>0){--g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();} break;
-        case ID_NEXT: if(g_page+1<g_pages.size()){++g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();} break;
+            if(g_isPaused) {
+                if(g_voice) g_voice->Speak(L"",SPF_PURGEBEFORESPEAK,nullptr);
+                g_lastText.clear();
+                SetWindowTextW(GetDlgItem(h,ID_PAUSE),L"Продолжить");
+                Status(L"Чтение приостановлено.");
+            } else {
+                SetWindowTextW(GetDlgItem(h,ID_PAUSE),L"Пауза");
+                Status(L"Чтение продолжается.");
+                ReadCurrent();
+            }
+            break;
+        case ID_PREV:
+            if(!g_showBrowser&&g_page>0){--g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();ReadCurrent();}
+            else if(g_showBrowser&&g_webview){g_webview->ExecuteScript(L"window.scrollBy({top:-Math.max(400,innerHeight*0.8),behavior:'smooth'});",nullptr);g_lastText.clear();ReadCurrent();}
+            break;
+        case ID_NEXT:
+            if(!g_showBrowser&&g_page+1<g_pages.size()){++g_page;InvalidateRect(h,nullptr,TRUE);SaveProgress();ReadCurrent();}
+            else if(g_showBrowser&&g_webview){g_webview->ExecuteScript(L"window.scrollBy({top:Math.max(400,innerHeight*0.8),behavior:'smooth'});",nullptr);g_lastText.clear();ReadCurrent();}
+            break;
         } return 0;
     case WM_TIMER: if(g_showBrowser&&!g_isPaused&&!IsIconic(h)&&GetForegroundWindow()==h) ReadCurrent(); return 0;
     case WM_PAINT: {
