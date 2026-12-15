@@ -7,6 +7,7 @@
 #include <WebView2.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Globalization.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Media.Ocr.h>
@@ -363,7 +364,18 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     GdiplusStartupInput gd; GdiplusStartup(&g_gdiplus,&gd,nullptr);
     winrt::init_apartment(apartment_type::single_threaded);
     CoCreateInstance(CLSID_SpVoice,nullptr,CLSCTX_ALL,IID_PPV_ARGS(&g_voice));
-    g_ocr=OcrEngine::TryCreateFromUserProfileLanguages();
+    if(g_voice) {
+        ISpObjectToken* russianVoice=nullptr;
+        if(SUCCEEDED(SpFindBestToken(SPCAT_VOICES,L"Language=419",nullptr,&russianVoice))&&russianVoice) {
+            g_voice->SetVoice(russianVoice);
+            russianVoice->Release();
+        }
+    }
+    Language russianLanguage(L"ru-RU");
+    if(OcrEngine::IsLanguageSupported(russianLanguage))
+        g_ocr=OcrEngine::TryCreateFromLanguage(russianLanguage);
+    else
+        g_ocr=nullptr;
     WNDCLASSW wc{}; wc.lpfnWndProc=WndProc; wc.hInstance=instance;
     wc.lpszClassName=L"MangaReaderWindow"; wc.hCursor=LoadCursor(nullptr,IDC_ARROW);
     wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1); RegisterClassW(&wc);
