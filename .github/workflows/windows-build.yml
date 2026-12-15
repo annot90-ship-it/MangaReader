@@ -23,11 +23,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item build/Release/MangaReader.exe dist/
-          Compress-Archive -Path dist/* -DestinationPath MangaReader-Windows-x64.zip -Force
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
           name: MangaReader-Windows-x64
-          path: MangaReader-Windows-x64.zip
+          path: dist/MangaReader.exe
           if-no-files-found: error
