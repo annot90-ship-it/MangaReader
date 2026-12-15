@@ -71,8 +71,9 @@ std::wstring NormalizePhrase(const std::wstring& value) {
     for(wchar_t c:value) {
         if(iswspace(c)) { pendingSpace=!out.empty(); continue; }
         if(pendingSpace) { out.push_back(L' '); pendingSpace=false; }
-        out.push_back(static_cast<wchar_t>(towlower(c)));
+        out.push_back(c);
     }
+    if(!out.empty()) CharLowerBuffW(out.data(),static_cast<DWORD>(out.size()));
     return out;
 }
 double Similarity(const std::wstring& a,const std::wstring& b) {
