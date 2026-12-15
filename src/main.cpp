@@ -337,9 +337,9 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
             RoundRect(dc,rc.left,rc.top,rc.right,rc.bottom,10,10);
             SetBkMode(dc,TRANSPARENT); SetTextColor(dc,RGB(248,249,252));
             wchar_t caption[128]{}; GetWindowTextW(item->hwndItem,caption,128);
-            SelectObject(dc,g_uiFont);
+            HFONT oldFont=(HFONT)SelectObject(dc,g_uiFont);
             DrawTextW(dc,caption,-1,&rc,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
-            SelectObject(dc,old); SelectObject(dc,oldPen); DeleteObject(brush); DeleteObject(pen);
+            SelectObject(dc,oldFont); SelectObject(dc,old); SelectObject(dc,oldPen); DeleteObject(brush); DeleteObject(pen);
             return TRUE;
         }
         break;
