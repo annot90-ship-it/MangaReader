@@ -94,7 +94,15 @@ double Similarity(const std::wstring& a,const std::wstring& b) {
 bool AlreadySpoken(const std::wstring& phrase) {
     const auto key=NormalizePhrase(phrase);
     if(key.empty()) return true;
-    for(const auto& spoken:g_spokenHistory) if(Similarity(key,spoken)>0.70) return true;
+    if(key.size()<12) {
+        size_t checked=0;
+        for(auto it=g_spokenHistory.rbegin();it!=g_spokenHistory.rend()&&checked<5;++it,++checked)
+            if(key==*it) return true;
+    } else if(key.size()<15) {
+        for(const auto& spoken:g_spokenHistory) if(key==spoken) return true;
+    } else {
+        for(const auto& spoken:g_spokenHistory) if(Similarity(key,spoken)>0.80) return true;
+    }
     g_spokenHistory.push_back(key);
     if(g_spokenHistory.size()>30) g_spokenHistory.pop_front();
     return false;
@@ -291,16 +299,24 @@ std::wstring PrepareSpeechText(const std::wstring& raw) {
 }
 void SpeakRecognized(const std::wstring& raw) {
     const std::wstring prepared=PrepareSpeechText(raw);
-    size_t start=0, spoken=0;
+    size_t start=0, spoken=0, blocks=0;
     while(start<prepared.size()) {
         size_t end=prepared.find(L"\n\n",start);
         if(end==std::wstring::npos) end=prepared.size();
         std::wstring block=prepared.substr(start,end-start);
-        if(!block.empty() && Speak(block)) ++spoken;
+        if(!block.empty()) {
+            ++blocks;
+            if(Speak(block)) ++spoken;
+        }
         if(end==prepared.size()) break;
         start=end+2;
     }
-    Status(spoken?L"Озвучены новые текстовые блоки.":L"Новых реплик нет: повторы пропущены.");
+    std::wstring preview=prepared;
+    for(auto& c:preview) if(c==L'\n'||c==L'\r') c=L' ';
+    if(preview.size()>20) preview.resize(20);
+    std::wstring status=L"OCR: найдено "+std::to_wstring(blocks)+L" блоков (\""+preview+L"\")";
+    status+=spoken?L" — поставлено в очередь: "+std::to_wstring(spoken):L" — повторы пропущены";
+    Status(status);
 }
 
 std::wstring OcrBitmap(Bitmap& bmp) {
@@ -654,7 +670,7 @@ LRESULT CALLBACK WndProc(HWND h,UINT m,WPARAM w,LPARAM l) {
         case ID_NAV_LIBRARY: fs::create_directories(AppRoot()/L"Библиотека"); ShellExecuteW(h,L"open",(AppRoot()/L"Библиотека").c_str(),nullptr,nullptr,SW_SHOW); Status(L"Открыта библиотека сохранённых страниц."); break;
         case ID_NAV_WEB: g_showBrowser=true; if(g_controller) g_controller->put_IsVisible(TRUE); Status(L"Откройте сайт манхвы в онлайн-читалке."); break;
         case ID_NAV_LOCAL: if(!g_pages.empty()){g_showBrowser=false;if(g_controller)g_controller->put_IsVisible(FALSE);InvalidateRect(h,nullptr,TRUE);Status(L"Открыты локальные страницы манхвы.");}else{LoadImages();} break;
-        case ID_READ: ReadCurrent(); break;
+        case ID_READ: g_spokenHistory.clear(); ReadCurrent(); break;
         case ID_VOICE: if(HIWORD(w)==CBN_SELCHANGE&&g_voiceSelector) g_voiceMode=static_cast<int>(SendMessageW(g_voiceSelector,CB_GETCURSEL,0,0)); break;
         case ID_PAUSE:
             g_isPaused=!g_isPaused;
