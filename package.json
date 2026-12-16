@@ -44,7 +44,8 @@
       "dist/**/*",
       "server.mjs",
       "electron/main.cjs",
-      "package.json"
+      "package.json",
+      "public/piper/**/*"
     ],
     "extraResources": [
       {
@@ -60,7 +61,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "MangaReader-Studio-Setup-${version}.${ext}"
@@ -71,6 +74,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
-    }
+    },
+    "asar": false
   }
 }
