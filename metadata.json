@@ -1,0 +1,5 @@
+{
+  "name": "MangaReader Studio",
+  "description": "Современная студия чтения манхвы, маньхуа и манги с мультиязычным OCR, локальной нейроозвучкой Piper ONNX и аудитом ошибок встроенного ИИ.",
+  "requestFramePermissions": []
+}
