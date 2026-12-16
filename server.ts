@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PIPER_MODELS_DIR = path.join(__dirname, '.piper-models');
-const SILERO_MODELS_DIR = path.join(__dirname, '.silero-models');
+const MODEL_DATA_DIR = process.env.MANGAREADER_DATA_DIR || __dirname;
+const PIPER_MODELS_DIR = path.join(MODEL_DATA_DIR, '.piper-models');
+const SILERO_MODELS_DIR = path.join(MODEL_DATA_DIR, '.silero-models');
 const HF_PIPER_BASE = 'https://huggingface.co/diffusionstudio/piper-voices/resolve/main';
 const SILERO_RELEASE_BASE =
   'https://github.com/some1-in-here/silero-tts-onnx/releases/download/v0.5.0';
